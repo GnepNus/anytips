@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/anytips-core",
+  "crates/anytips-sync",
+  "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+

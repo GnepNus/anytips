@@ -1,0 +1,13 @@
+node_modules/
+dist/
+target/
+release/
+src-tauri/target/
+src-tauri/gen/
+.vite/
+*.log
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+

@@ -1,0 +1,29 @@
+[package]
+name = "anytips"
+version.workspace = true
+edition.workspace = true
+description = "Local-first encrypted notes with LAN sync"
+
+[lib]
+name = "anytips_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anytips-core = { path = "../crates/anytips-core" }
+anytips-sync = { path = "../crates/anytips-sync" }
+anyhow = "1"
+arboard = "3"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
