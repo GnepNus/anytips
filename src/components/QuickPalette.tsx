@@ -38,6 +38,7 @@ import {
   TEMPLATE_LIST,
   emptyDraft,
   maskSecret,
+  parseTags,
   primaryValue,
   relativeTime,
   typeLabel,
@@ -559,10 +560,7 @@ function QuickCapture({
         itemType: type,
         title: title.trim(),
         body,
-        tags: tags
-          .split(/[,，]/)
-          .map((tag) => tag.trim())
-          .filter(Boolean),
+        tags: parseTags(tags),
         pinned: false,
         fields: fields.filter(
           (field) =>
@@ -649,7 +647,7 @@ function QuickCapture({
         <input
           className="text-input"
           type="text"
-          placeholder="用逗号分隔标签"
+          placeholder="用空格分隔标签，如 内网 生产"
           value={tags}
           onChange={(event) => setTags(event.target.value)}
         />

@@ -111,11 +111,12 @@ describe("QuickPalette keyboard and credential safety", () => {
     expect(screen.getByRole("heading", { name: "记一条" })).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("标题"), { target: { value: "内部后台" } });
+    fireEvent.change(screen.getByLabelText("标签"), { target: { value: "内网 生产" } });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
     await waitFor(() =>
       expect(apiMocks.createItem).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "内部后台", itemType: "note" }),
+        expect.objectContaining({ title: "内部后台", itemType: "note", tags: ["内网", "生产"] }),
       ),
     );
     expect(await screen.findByRole("heading", { name: "内部后台" })).toBeInTheDocument();

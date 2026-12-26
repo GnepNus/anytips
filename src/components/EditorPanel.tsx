@@ -464,7 +464,7 @@ export function EditorPanel({
                 <input
                   aria-label="标签"
                   type="text"
-                  placeholder="用逗号分隔标签，如 内网，生产"
+                  placeholder="用空格分隔标签，如 内网 生产"
                   value={draft.tagsText}
                   readOnly={readOnly}
                   onChange={(event) => patch({ tagsText: event.target.value })}

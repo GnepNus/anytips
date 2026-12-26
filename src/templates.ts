@@ -92,7 +92,7 @@ export function parseTags(value: string): string[] {
   return [
     ...new Set(
       value
-        .split(/[,，;；\n]/)
+        .split(/[\s,，;；]+/)
         .map((tag) => tag.trim())
         .filter(Boolean),
     ),
@@ -100,7 +100,7 @@ export function parseTags(value: string): string[] {
 }
 
 export function formatTags(tags: string[]): string {
-  return tags.join("，");
+  return tags.join(" ");
 }
 
 export function primaryValue(item: Pick<ItemDetail, "itemType" | "fields">): {

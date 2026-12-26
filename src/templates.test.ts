@@ -37,7 +37,8 @@ describe("templates and helpers", () => {
     expect(draft.fields.find((field) => field.label === "密码")?.secret).toBe(true);
   });
 
-  it("parses both Chinese and English tag separators", () => {
+  it("splits tags on spaces (and tolerates pasted commas or semicolons)", () => {
+    expect(parseTags("内网 生产\t运维　备机")).toEqual(["内网", "生产", "运维", "备机"]);
     expect(parseTags("内网，生产, 运维；生产\n内网")).toEqual(["内网", "生产", "运维"]);
   });
 
