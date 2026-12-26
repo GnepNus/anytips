@@ -14,7 +14,7 @@ foreach ($required in @($exe, $dll, $readme)) {
 }
 
 $releaseDir = [IO.Path]::GetFullPath((Join-Path $repoRoot "release"))
-$packageName = "AnyTips-0.2.0-win64"
+$packageName = "AnyTips-0.2.1-win64"
 $staging = [IO.Path]::GetFullPath((Join-Path $releaseDir $packageName))
 $zip = Join-Path $releaseDir "$packageName.zip"
 

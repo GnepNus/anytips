@@ -116,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ". .\scripts\env.ps1; npx
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
 ```
 
-输出位于 `release/AnyTips-0.2.0-win64/` 与 `release/AnyTips-0.2.0-win64.zip`，包含 `anytips.exe`、`WebView2Loader.dll` 和本说明。目标电脑需已安装 WebView2 Runtime（Windows 11 通常自带）。
+输出位于 `release/AnyTips-0.2.1-win64/` 与 `release/AnyTips-0.2.1-win64.zip`，包含 `anytips.exe`、`WebView2Loader.dll` 和本说明。目标电脑需已安装 WebView2 Runtime（Windows 11 通常自带）。
 
 ## 测试范围
 
