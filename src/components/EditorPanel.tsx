@@ -6,15 +6,11 @@ import {
   Eye,
   EyeOff,
   FileKey2,
-  Globe2,
-  KeyRound,
   Lock,
   MapPin,
   Pencil,
   Plus,
   Save,
-  Server,
-  StickyNote,
   Trash2,
   X,
 } from "lucide-react";
@@ -142,7 +138,6 @@ export function EditorPanel({
   const [error, setError] = useState<string | null>(null);
   const [visibleFields, setVisibleFields] = useState<Record<string, boolean>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
-  const [saveDialog, setSaveDialog] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const revealTimers = useRef<Record<string, number>>({});
@@ -154,7 +149,6 @@ export function EditorPanel({
     setEditing(!item);
     setDirty(false);
     setError(null);
-    setSaveDialog(false);
     setVisibleFields({});
     setRevealedSecrets({});
     for (const timer of Object.values(revealTimers.current)) window.clearTimeout(timer);
@@ -289,11 +283,9 @@ export function EditorPanel({
       setDraft(fromItem(saved));
       setDirty(false);
       setEditing(false);
-      setSaveDialog(false);
       return true;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "保存失败");
-      setSaveDialog(false);
       return false;
     } finally {
       setSaving(false);
@@ -304,14 +296,10 @@ export function EditorPanel({
     event.preventDefault();
     if (readOnly) return;
     if (!draft.title.trim()) {
-      setError("给这条记录起一个容易搜索的标题");
+      setError("给这条记录起一个搜索用的标题");
       return;
     }
     setError(null);
-    if (!isNew) {
-      setSaveDialog(true);
-      return;
-    }
     void saveDraft();
   }
 
@@ -336,9 +324,7 @@ export function EditorPanel({
           <span className="empty-ring empty-ring-two" />
           <FileKey2 size={38} />
         </div>
-        <span className="eyebrow">READY WHEN YOU ARE</span>
-        <h2>想记下点什么？</h2>
-        <p>选择一种模板开始。记录只在解锁后的当前窗口中可读。</p>
+        <h2>新建记录</h2>
         <div className="template-cards">
           {TEMPLATE_LIST.map((template) => (
             <button
@@ -351,11 +337,9 @@ export function EditorPanel({
                 <TypeIcon type={template.type} size={20} />
               </span>
               <strong>{template.label}</strong>
-              <small>{template.description}</small>
             </button>
           ))}
         </div>
-        <div className="empty-shortcut"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>N</kbd> 随时快速记录</div>
       </section>
     );
   }
@@ -370,16 +354,10 @@ export function EditorPanel({
               <TypeIcon type={draft.itemType} size={14} />
               {typeLabel(draft.itemType)}
             </span>
-            {isNew ? (
-              <span className="save-state is-new">尚未保存</span>
-            ) : !editing ? (
+            {item && !editing && (
               <span className="save-state is-saved">
                 <Check size={13} /> 已保存
               </span>
-            ) : dirty ? (
-              <span className="save-state">有未保存更改</span>
-            ) : (
-              <span className="save-state">编辑模式</span>
             )}
           </div>
           <div className="editor-actions">
@@ -506,10 +484,7 @@ export function EditorPanel({
           </div>
 
           <div className="section-heading">
-            <div>
-              <h3>结构化字段</h3>
-              <p>{template.description}</p>
-            </div>
+            <h3>字段</h3>
             {!readOnly && (
               <button type="button" className="text-button" onClick={addField}>
                 <Plus size={14} /> 添加字段
@@ -517,12 +492,7 @@ export function EditorPanel({
             )}
           </div>
 
-          {draft.fields.length === 0 ? (
-            <div className="fields-empty">
-              <StickyNote size={18} />
-              <span>这条记录暂时没有结构化字段，可以直接写在下方正文里。</span>
-            </div>
-          ) : (
+          {draft.fields.length > 0 && (
             <div className="field-list">
               {draft.fields.map((field, index) => {
                 const shown = visibleFields[field.key] ?? false;
@@ -644,68 +614,23 @@ export function EditorPanel({
           )}
 
           <div className="section-heading body-heading">
-            <div>
-              <h3>补充说明</h3>
-              <p>写下令你日后少走弯路的上下文、步骤或注意事项。</p>
-            </div>
+            <h3>补充说明</h3>
           </div>
           <textarea
             className="body-editor"
             aria-label="正文"
             rows={8}
-            placeholder="例如：这台机器只在公司 VPN 下可访问；重启前先通知值班同事…"
+            placeholder="写下令你日后少走弯路的上下文、步骤或注意事项…"
             value={draft.body}
             readOnly={readOnly}
             onChange={(event) => patch({ body: event.target.value })}
           />
-          <div className="editor-security-footnote">
-            <KeyRound size={14} />
-            所有字段都在整库加密范围内。凭据值不会进入列表、搜索结果摘要或日志。
-          </div>
         </div>
       </form>
 
       <Modal
-        open={saveDialog}
-        title="确认保存修改？"
-        description="保存后会立即生效并同步到其他已配对设备。"
-        onClose={() => {
-          if (!saving) setSaveDialog(false);
-        }}
-        width="440px"
-      >
-        <div className="save-callout">
-          <Save size={18} />
-          <p>
-            <strong>{draft.title || "未命名记录"}</strong>
-            的现有内容将被本次修改覆盖。请确认内容无误后再保存。
-          </p>
-        </div>
-        <div className="modal-actions">
-          <button
-            type="button"
-            className="secondary-button"
-            disabled={saving}
-            onClick={() => setSaveDialog(false)}
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            className="primary-button"
-            disabled={saving}
-            onClick={() => void saveDraft()}
-          >
-            <Check size={15} />
-            {saving ? "正在保存…" : "确认保存"}
-          </button>
-        </div>
-      </Modal>
-
-      <Modal
         open={deleteDialog}
         title="删除这条记录？"
-        description="删除会同步到其他设备。已经存在于其他设备上的旧副本无法远程擦除。"
         onClose={() => setDeleteDialog(false)}
         width="440px"
       >
@@ -713,7 +638,7 @@ export function EditorPanel({
           <AlertTriangle size={18} />
           <p>
             <strong>{draft.title || "未命名记录"}</strong>
-            将被移除。若其中包含需要彻底清除的凭据，请删除后执行“压缩并轮换密钥”。
+            将被移除，删除会同步到其他设备；已存在于其他设备上的旧副本无法远程擦除。
           </p>
         </div>
         <div className="modal-actions">

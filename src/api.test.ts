@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { mockSearchForTests, resetMockForTests, seedMockForTests } from "./api";
+import {
+  mockSearchForTests,
+  resetMockForTests,
+  seedMockForTests,
+  shortcutGet,
+  shortcutSet,
+  syncJoinOffer,
+  syncUpdatePeerAddress,
+  vaultStatus,
+} from "./api";
 
 describe("browser mock search behavior", () => {
   beforeEach(() => resetMockForTests());
@@ -55,6 +64,77 @@ describe("browser mock search behavior", () => {
     expect(hits[0].secretMatched).toBe(true);
     expect(JSON.stringify(hits)).not.toContain("VeryUniqueSecret-4821");
     expect(created.fields.find((field) => field.secret)?.value).toBeNull();
+  });
+});
+
+describe("browser mock shortcuts and peer reconnect commands", () => {
+  beforeEach(() => resetMockForTests());
+
+  it("stores canonical shortcut settings and rejects invalid combinations", async () => {
+    expect(await shortcutGet()).toEqual({
+      quickSearch: "Ctrl+Alt+Space",
+      quickCapture: "Ctrl+Alt+N",
+      quickSearchActive: true,
+      quickCaptureActive: true,
+    });
+
+    const saved = await shortcutSet("Ctrl+Shift+KeyK", "Alt+F5");
+    expect(saved.quickSearch).toBe("Ctrl+Shift+K");
+    expect(saved.quickCapture).toBe("Alt+F5");
+    expect((await shortcutGet()).quickCapture).toBe("Alt+F5");
+
+    await expect(shortcutSet("KeyK", "Alt+F5")).rejects.toThrow(/修饰键/);
+    await expect(shortcutSet("Ctrl+Swap", "Alt+F5")).rejects.toThrow(/无法识别/);
+    await expect(shortcutSet("Ctrl+Shift+K", "Ctrl+Shift+K")).rejects.toThrow(/相同/);
+    expect((await shortcutGet()).quickSearch).toBe("Ctrl+Shift+K");
+  });
+
+  it("explains that LAN peer reconnection needs the desktop app", async () => {
+    seedMockForTests([]);
+    await expect(syncUpdatePeerAddress("device-1", "192.168.1.30:41234")).rejects.toThrow(
+      /浏览器预览不支持/,
+    );
+  });
+});
+
+describe("browser mock join and merge", () => {
+  beforeEach(() => resetMockForTests());
+
+  it("simulates a merge join that locks the preview on the host vault", async () => {
+    seedMockForTests([
+      {
+        itemType: "note",
+        title: "本机记录",
+        body: "会被合并到对方保险库",
+        tags: [],
+        pinned: false,
+        fields: [],
+      },
+    ]);
+
+    await expect(syncJoinOffer("192.168.1.20:48765", "ABCD")).rejects.toThrow(
+      /配对码应为 8 位字母数字/,
+    );
+    await expect(syncJoinOffer("bad address", "ABCD2345")).rejects.toThrow(/地址格式应为 IP:端口/);
+
+    const offer = await syncJoinOffer("192.168.1.20:48765", "ABCD2345");
+    expect(offer.role).toBe("join");
+    expect(offer.code).toBe("ABCD2345");
+
+    const after = await vaultStatus();
+    expect(after.initialized).toBe(true);
+    expect(after.unlocked).toBe(false);
+    expect(after.vaultId).not.toBe("mock-vault");
+    // A locked vault must be unlocked before it can merge again.
+    await expect(syncJoinOffer("192.168.1.20:48765", "ABCD2345")).rejects.toThrow(
+      /请先解锁本机保险库/,
+    );
+  });
+
+  it("keeps refusing pairing for a device without a vault", async () => {
+    await expect(syncJoinOffer("192.168.1.20:48765", "ABCD2345")).rejects.toThrow(
+      /浏览器预览不支持/,
+    );
   });
 });
 

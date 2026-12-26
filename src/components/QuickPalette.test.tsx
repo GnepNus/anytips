@@ -88,7 +88,7 @@ describe("QuickPalette keyboard and credential safety", () => {
     fireEvent.change(input, { target: { value: "super-secret" } });
 
     await waitFor(() => expect(apiMocks.searchItems).toHaveBeenCalled(), { timeout: 2000 });
-    await waitFor(() => expect(screen.getByText(/凭据值匹配/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("内部后台")).toBeInTheDocument());
     fireEvent.keyDown(window, { key: "Enter" });
 
     await waitFor(() => expect(apiMocks.getItem).toHaveBeenCalledWith("item-1"));
@@ -100,6 +100,25 @@ describe("QuickPalette keyboard and credential safety", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "显示凭据" }));
     expect(await screen.findByText("super-secret-token")).toBeInTheDocument();
+  });
+
+  it("creates a record from the quick capture form and shows it", async () => {
+    apiMocks.createItem.mockResolvedValue(detail);
+    render(<QuickPalette status={status} onLocked={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("内部后台")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "记一条" }));
+    expect(screen.getByRole("heading", { name: "记一条" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("标题"), { target: { value: "内部后台" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() =>
+      expect(apiMocks.createItem).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "内部后台", itemType: "note" }),
+      ),
+    );
+    expect(await screen.findByRole("heading", { name: "内部后台" })).toBeInTheDocument();
   });
 });
 

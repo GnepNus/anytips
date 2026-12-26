@@ -492,6 +492,78 @@ impl VaultService {
         Ok(self.status())
     }
 
+    /// Export every visible record (primary version only) so an unlocked device
+    /// that joins another vault can hand its own records to the host first.
+    /// Tombstones are excluded: a record deleted here never deletes anything on
+    /// the host, it is simply not merged.
+    pub fn export_items_for_merge(&self) -> CoreResult<Vec<StoredItem>> {
+        self.ensure_unlocked()?;
+        Ok(self
+            .entries
+            .iter()
+            .map(|(item, _)| item.clone())
+            .collect())
+    }
+
+    /// Merge records pushed by a device that is joining this vault. Existing
+    /// record ids are never overwritten, so the host keeps its own copy when
+    /// both devices happen to share an id.
+    pub fn merge_external_items(&mut self, items: Vec<StoredItem>) -> CoreResult<usize> {
+        self.ensure_unlocked()?;
+        let mut inserted = 0usize;
+        for item in items {
+            if item.deleted {
+                continue;
+            }
+            if Uuid::parse_str(&item.id).is_err() {
+                continue;
+            }
+            let key = format!("{ITEM_PREFIX}{}", item.id);
+            let exists = {
+                let doc = self.doc.as_ref().ok_or(CoreError::Locked)?;
+                doc.get(ROOT, key.as_str())?.is_some()
+            };
+            if exists {
+                continue;
+            }
+            self.put_item(&item)?;
+            inserted += 1;
+        }
+        if inserted > 0 {
+            self.persist_and_refresh()?;
+        }
+        Ok(inserted)
+    }
+
+    /// Install the vault of another device over this unlocked, already
+    /// initialized vault. Used when this device joins a host whose vault
+    /// already contains this device's records. The replacement stays locked so
+    /// the user has to unlock it with the host's master password.
+    pub fn replace_with_joined_vault(
+        &mut self,
+        meta_json: &str,
+        db_bytes: &[u8],
+    ) -> CoreResult<VaultStatus> {
+        self.ensure_unlocked()?;
+        let current = self.metadata.clone().ok_or(CoreError::NotInitialized)?;
+        let metadata: VaultMetadata = serde_json::from_str(meta_json)
+            .map_err(|_| CoreError::InvalidInput("保险库元数据格式无效".into()))?;
+        validate_imported_metadata(&metadata)?;
+        validate_encrypted_database(db_bytes)?;
+        if metadata.vault_id == current.vault_id {
+            return Err(CoreError::InvalidInput(
+                "两台电脑已经在同一个保险库中".into(),
+            ));
+        }
+
+        self.lock()?;
+        install_vault_files(&self.root, &metadata, db_bytes)?;
+        self.metadata = Some(metadata);
+        self.entries.clear();
+        self.candidates.clear();
+        Ok(self.status())
+    }
+
     /// Replace this device's unlocked vault with a newer key generation pushed
     /// by an authenticated paired device. The replacement stays locked so the
     /// user must enter the new master password before accessing it.
@@ -1378,6 +1450,226 @@ mod tests {
             c.replace_vault_bundle(&rotated.meta_json, &rotated.db),
             Err(CoreError::VaultMismatch)
         ));
+    }
+
+    #[test]
+    fn export_items_for_merge_and_merge_external_items_combine_two_vaults() {
+        let (_dir_a, mut a) = initialized_vault();
+        let dir_b = TempDir::new().unwrap();
+        let mut b = VaultService::new(dir_b.path().to_path_buf()).unwrap();
+        b.initialize(PASSWORD, "测试主机 B").unwrap();
+
+        let a_item = a
+            .create_item(sample_input(ItemType::Host, "A 的主机记录"))
+            .unwrap();
+        let b_item = b
+            .create_item(sample_input(ItemType::Url, "B 的网址记录"))
+            .unwrap();
+        let deleted = b
+            .create_item(sample_input(ItemType::Note, "B 已删除的记录"))
+            .unwrap();
+        b.delete_item(&deleted.id).unwrap();
+
+        // Only visible records are exported; the tombstone never travels.
+        let exported = b.export_items_for_merge().unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].id, b_item.id);
+
+        assert_eq!(a.merge_external_items(exported).unwrap(), 1);
+        let titles: Vec<String> = a
+            .list_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&"A 的主机记录".to_string()));
+        assert!(titles.contains(&"B 的网址记录".to_string()));
+        assert!(!titles.contains(&"B 已删除的记录".to_string()));
+        assert!(a.conflicts().unwrap().is_empty());
+
+        // Merged records keep their field values, including secret ones, and
+        // behave like any other local record afterwards.
+        let detail = a.get_item(&b_item.id).unwrap();
+        let secret_id = detail
+            .fields
+            .iter()
+            .find(|field| field.secret)
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(
+            a.reveal_secret(&b_item.id, &secret_id).unwrap(),
+            "S3cr3t-Token-Value"
+        );
+        a.delete_item(&b_item.id).unwrap();
+        let remaining: Vec<String> = a
+            .list_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert_eq!(remaining, vec!["A 的主机记录".to_string()]);
+        assert_eq!(a.get_item(&a_item.id).unwrap().title, "A 的主机记录");
+    }
+
+    #[test]
+    fn merge_external_items_skips_duplicates_tombstones_and_invalid_ids() {
+        let (_dir, mut vault) = initialized_vault();
+        vault
+            .create_item(sample_input(ItemType::Host, "本机记录"))
+            .unwrap();
+        let exported = vault.export_items_for_merge().unwrap();
+        let existing = exported[0].clone();
+
+        // Same id as a local record: the host copy always wins.
+        let mut duplicate = existing.clone();
+        duplicate.title = "外来覆盖标题".into();
+        // A tombstone must never delete the host record with the same id.
+        let mut tombstone = existing.clone();
+        tombstone.deleted = true;
+        tombstone.title = "外来删除".into();
+        // A record without a usable identifier is ignored.
+        let mut invalid = existing.clone();
+        invalid.id = "not-a-uuid".into();
+        invalid.title = "非法标识".into();
+        // A genuinely new record is the only one that lands.
+        let mut fresh = existing.clone();
+        fresh.id = Uuid::new_v4().to_string();
+        fresh.title = "外来新记录".into();
+        let fresh_id = fresh.id.clone();
+        let mut fresh_tombstone = fresh.clone();
+        fresh_tombstone.id = Uuid::new_v4().to_string();
+        fresh_tombstone.deleted = true;
+        fresh_tombstone.title = "外来新删除".into();
+
+        let merged = vault
+            .merge_external_items(vec![
+                duplicate,
+                tombstone,
+                invalid,
+                fresh,
+                fresh_tombstone,
+                existing,
+            ])
+            .unwrap();
+        assert_eq!(merged, 1);
+
+        let titles: Vec<String> = vault
+            .list_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&"本机记录".to_string()));
+        assert!(titles.contains(&"外来新记录".to_string()));
+        assert!(!titles.contains(&"外来覆盖标题".to_string()));
+        assert!(!titles.contains(&"外来新删除".to_string()));
+        assert!(vault.conflicts().unwrap().is_empty());
+
+        // Re-sending an already merged record changes nothing.
+        let mut resend = fresh_title("外来新记录");
+        resend.id = fresh_id;
+        assert_eq!(vault.merge_external_items(vec![resend]).unwrap(), 0);
+        assert_eq!(vault.list_items().unwrap().len(), 2);
+    }
+
+    fn fresh_title(title: &str) -> StoredItem {
+        StoredItem {
+            id: Uuid::new_v4().to_string(),
+            item_type: ItemType::Note,
+            title: title.into(),
+            body: String::new(),
+            tags: Vec::new(),
+            pinned: false,
+            fields: Vec::new(),
+            version: 1,
+            created_at: 1,
+            updated_at: 1,
+            updated_by: "dev-external".into(),
+            deleted: false,
+        }
+    }
+
+    #[test]
+    fn replace_with_joined_vault_installs_the_host_vault_locked() {
+        let (_dir_a, mut a) = initialized_vault();
+        a.create_item(sample_input(ItemType::Host, "主机记录"))
+            .unwrap();
+        let host_vault_id = a.vault_id().map(str::to_string);
+
+        let dir_b = TempDir::new().unwrap();
+        let mut b = VaultService::new(dir_b.path().to_path_buf()).unwrap();
+        b.initialize("another secure password", "测试主机 B")
+            .unwrap();
+        let device_id_b = b.device_id().to_string();
+        b.create_item(sample_input(ItemType::Note, "本机记录"))
+            .unwrap();
+
+        // The joining device hands its records over first, then installs the
+        // host vault that now contains both sides.
+        let items = b.export_items_for_merge().unwrap();
+        assert_eq!(a.merge_external_items(items).unwrap(), 1);
+        let bundle = a.export_vault_bundle().unwrap();
+
+        let status = b
+            .replace_with_joined_vault(&bundle.meta_json, &bundle.db)
+            .unwrap();
+        assert!(status.initialized);
+        assert!(!status.unlocked);
+        assert_eq!(status.vault_id, host_vault_id);
+        assert_eq!(status.device_id, device_id_b);
+        assert!(matches!(b.list_items(), Err(CoreError::Locked)));
+        assert!(matches!(
+            b.export_items_for_merge(),
+            Err(CoreError::Locked)
+        ));
+        assert!(matches!(
+            b.unlock("another secure password"),
+            Err(CoreError::InvalidPassword)
+        ));
+
+        b.unlock(PASSWORD).unwrap();
+        let titles: Vec<String> = b
+            .list_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&"主机记录".to_string()));
+        assert!(titles.contains(&"本机记录".to_string()));
+
+        // Joining the same vault twice is rejected.
+        let error = b
+            .replace_with_joined_vault(&bundle.meta_json, &bundle.db)
+            .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::InvalidInput(message) if message.contains("同一个保险库")),
+            "unexpected error: {error}"
+        );
+        assert!(b.status().unlocked);
+
+        // A locked device and a malformed bundle are both rejected early.
+        let dir_c = TempDir::new().unwrap();
+        let mut c = VaultService::new(dir_c.path().to_path_buf()).unwrap();
+        c.initialize("another secure password", "C").unwrap();
+        c.lock().unwrap();
+        assert!(matches!(
+            c.replace_with_joined_vault(&bundle.meta_json, &bundle.db),
+            Err(CoreError::Locked)
+        ));
+        c.unlock("another secure password").unwrap();
+        assert!(matches!(
+            c.replace_with_joined_vault("{}", &bundle.db),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            c.replace_with_joined_vault(&bundle.meta_json, b"SQLite format 3\0"),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(c.status().unlocked);
     }
 
     #[test]

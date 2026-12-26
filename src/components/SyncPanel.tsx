@@ -2,27 +2,24 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownToLine,
-  ArrowUpFromLine,
-  CheckCircle2,
   Clock3,
   Copy,
   KeyRound,
   Laptop,
+  Link2,
   LoaderCircle,
   Network,
   RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
   Unplug,
-  Wifi,
-  WifiOff,
 } from "lucide-react";
 import {
   copyText,
+  syncJoinOffer,
   syncNow,
   syncPairOffer,
   syncRevokePeer,
   syncStatus,
+  syncUpdatePeerAddress,
 } from "../api";
 import type { PairingOffer, PeerView, SyncStatus } from "../contracts";
 import { Modal } from "./ui";
@@ -38,32 +35,48 @@ const STATE_LABELS: Record<PeerView["state"], string> = {
   revoked: "已撤销",
 };
 
-export function SyncPanel({ notify, onLock }: { notify: Notify; onLock: () => void }) {
+const ADDRESS_PATTERN = /^(\[[0-9a-fA-F:]+\]|[^:\s]+):\d{1,5}$/;
+const PAIRING_CODE_PATTERN = /^[2-9A-HJ-NP-Z]{8}$/i;
+
+export function SyncPanel({
+  notify,
+  onJoined,
+  itemCount,
+}: {
+  notify: Notify;
+  onJoined: () => void;
+  itemCount: number;
+}) {
   const [status, setStatus] = useState<SyncStatus | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hostOffer, setHostOffer] = useState<PairingOffer | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [revokePeer, setRevokePeer] = useState<PeerView | null>(null);
   const [revoking, setRevoking] = useState(false);
+  const [editPeer, setEditPeer] = useState<PeerView | null>(null);
+  const [editAddress, setEditAddress] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [joinAddress, setJoinAddress] = useState("");
+  const [joinCode, setJoinCode] = useState("");
+  const [joinConfirm, setJoinConfirm] = useState(false);
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
 
-  async function refresh(silent = false) {
-    if (!silent) setLoading(true);
+  async function refresh() {
     try {
       const next = await syncStatus();
       setStatus(next);
       setError(next.lastError);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "无法读取同步状态");
-    } finally {
-      if (!silent) setLoading(false);
     }
   }
 
   useEffect(() => {
     void refresh();
-    const poll = window.setInterval(() => void refresh(true), 3000);
+    const poll = window.setInterval(() => void refresh(), 3000);
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     return () => {
       window.clearInterval(poll);
@@ -106,7 +119,7 @@ export function SyncPanel({ notify, onLock }: { notify: Notify; onLock: () => vo
     setError(null);
     try {
       const reports = await syncNow();
-      await refresh(true);
+      await refresh();
       if (reports.length === 0) {
         notify("info", "当前没有在线的已配对设备");
       } else {
@@ -121,6 +134,76 @@ export function SyncPanel({ notify, onLock }: { notify: Notify; onLock: () => vo
     }
   }
 
+  function openAddressEditor(peer: PeerView) {
+    setEditPeer(peer);
+    setEditAddress(peer.address ?? "");
+    setEditError(null);
+  }
+
+  async function confirmAddressUpdate() {
+    if (!editPeer) return;
+    setEditError(null);
+    const address = editAddress.trim();
+    if (!address) {
+      setEditError("请输入另一台电脑显示的监听地址，例如 192.168.1.20:48765");
+      return;
+    }
+    if (!/^(\[[0-9a-fA-F:]+\]|[^:\s]+):\d{1,5}$/.test(address)) {
+      setEditError("地址格式应为 IP:端口，例如 192.168.1.20:48765");
+      return;
+    }
+    setConnecting(true);
+    try {
+      await syncUpdatePeerAddress(editPeer.deviceId, address);
+      notify("success", `已重新连接 ${editPeer.deviceName || "设备"} 并完成同步`);
+      setEditPeer(null);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "更新地址失败";
+      setEditError(message);
+      notify("error", message);
+    } finally {
+      setConnecting(false);
+      // The backend keeps the entered address even when the attempt failed,
+      // so refresh either way to show the latest peer state.
+      await refresh();
+    }
+  }
+
+  function submitJoinForm() {
+    setJoinError(null);
+    const address = joinAddress.trim();
+    if (!address) {
+      setJoinError("请输入另一台电脑显示的地址，例如 192.168.1.20:48765");
+      return;
+    }
+    if (!ADDRESS_PATTERN.test(address)) {
+      setJoinError("地址格式应为 IP:端口，例如 192.168.1.20:48765");
+      return;
+    }
+    if (!PAIRING_CODE_PATTERN.test(joinCode.trim())) {
+      setJoinError("配对码应为 8 位字母数字（不含 0、1、I、O）");
+      return;
+    }
+    setJoinConfirm(true);
+  }
+
+  async function confirmJoin() {
+    setJoinError(null);
+    setJoinBusy(true);
+    try {
+      await syncJoinOffer(joinAddress.trim(), joinCode.trim());
+      setJoinConfirm(false);
+      setJoinAddress("");
+      setJoinCode("");
+      notify("success", "已加入另一台电脑的保险库，请输入对方的主密码解锁");
+      onJoined();
+    } catch (cause) {
+      setJoinError(cause instanceof Error ? cause.message : "加入另一台电脑失败");
+    } finally {
+      setJoinBusy(false);
+    }
+  }
+
   async function confirmRevoke() {
     if (!revokePeer) return;
     setRevoking(true);
@@ -128,7 +211,7 @@ export function SyncPanel({ notify, onLock }: { notify: Notify; onLock: () => vo
       await syncRevokePeer(revokePeer.deviceId);
       notify("success", `已撤销 ${revokePeer.deviceName || "设备"}；旧副本不会被远程删除`);
       setRevokePeer(null);
-      await refresh(true);
+      await refresh();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "撤销设备失败";
       setError(message);
@@ -152,23 +235,8 @@ export function SyncPanel({ notify, onLock }: { notify: Notify; onLock: () => vo
   return (
     <section className="page-panel sync-page">
       <header className="page-heading">
-        <div>
-          <span className="eyebrow">
-            <span className="eyebrow-dot" /> LAN MESH SYNC
-          </span>
-          <h1>局域网同步</h1>
-          <p>设备直接发现并交换加密变更。没有云端账号，也不依赖中心服务器。</p>
-        </div>
+        <h1>局域网同步</h1>
         <div className="page-heading-actions">
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={() => void refresh()}
-            disabled={loading}
-          >
-            <RefreshCw size={15} className={loading ? "spin" : ""} />
-            刷新状态
-          </button>
           <button
             type="button"
             className="primary-button"
@@ -181,6 +249,11 @@ export function SyncPanel({ notify, onLock }: { notify: Notify; onLock: () => vo
         </div>
       </header>
 
+      <p className="sync-status-line">
+        本机监听：{status?.listenAddress || "未监听"} · 已配对 {summary.paired} 台 · 在线{" "}
+        {summary.online} 台
+      </p>
+
       {error && (
         <div className="inline-error" role="alert">
           <AlertTriangle size={16} />
@@ -188,235 +261,221 @@ export function SyncPanel({ notify, onLock }: { notify: Notify; onLock: () => vo
         </div>
       )}
 
-      <div className="sync-stat-grid">
-        <article className="sync-stat-card">
-          <span className="stat-icon is-green">
-            {status?.running ? <Wifi size={19} /> : <WifiOff size={19} />}
-          </span>
-          <div>
-            <small>同步服务</small>
-            <strong>{status?.running ? "正在监听" : "未启动"}</strong>
-            <span>{status?.discovering ? "mDNS 局域网发现已开启" : "仅可手动连接"}</span>
-          </div>
-        </article>
-        <article className="sync-stat-card">
-          <span className="stat-icon is-blue">
-            <Laptop size={19} />
-          </span>
-          <div>
-            <small>已配对设备</small>
-            <strong>{summary.paired} 台</strong>
-            <span>{summary.online} 台当前在线</span>
-          </div>
-        </article>
-        <article className="sync-stat-card">
-          <span className="stat-icon is-amber">
-            <ShieldCheck size={19} />
-          </span>
-          <div>
-            <small>密钥代际</small>
-            <strong>第 {status?.vaultEpoch ?? "—"} 代</strong>
-            <span>同步帧使用当前代际 AEAD 加密</span>
-          </div>
-        </article>
-      </div>
+      <div className="sync-primary-column">
+        <article className="surface-card pairing-card">
+          <header className="card-heading">
+            <span className="card-icon">
+              <KeyRound size={19} />
+            </span>
+            <h2>配对设备</h2>
+          </header>
 
-      <div className="sync-layout">
-        <div className="sync-primary-column">
-          <article className="surface-card pairing-card">
-            <header className="card-heading">
-              <span className="card-icon">
-                <KeyRound size={19} />
-              </span>
+          {hostOffer ? (
+            <div className="pairing-code-panel">
               <div>
-                <h2>配对一台新电脑</h2>
-                <p>
-                  已解锁的主机生成邀请，新设备在欢迎页加入；两端同时确认相同的 8
-                  位配对码，随后输入共用主密码。
-                </p>
+                <small>把以下配对码输入新设备</small>
+                <strong>{hostOffer.code.replace(/^(.{4})(.{4})$/, "$1 $2")}</strong>
               </div>
-            </header>
-            <div className="join-new-device-guide">
-              <span className="guide-icon">
-                <ArrowDownToLine size={17} />
-              </span>
-              <div>
-                <strong>加入新设备：先在这里生成邀请</strong>
-                <p>
-                  在另一台<strong>尚未初始化</strong>的电脑打开 AnyTips，展开欢迎页的“从已配对电脑加入”，输入此页显示的监听地址与
-                  8 位配对码。连接建立在新设备的 Noise 安全通道上，新设备随后输入共用主密码。
-                </p>
-              </div>
-            </div>
-
-            <div className="pairing-methods">
-              <div className="pairing-method">
-                <span className="step-number">1</span>
-                <div className="pairing-method-content">
-                  <h3>在这台设备上生成邀请</h3>
-                  <p>适用于当前设备已经解锁、另一台设备尚未加入保险库。</p>
-                  {hostOffer ? (
-                    <div className="pairing-code-panel">
-                      <div>
-                        <small>把以下配对码输入新设备</small>
-                        <strong>{hostOffer.code.replace(/^(.{4})(.{4})$/, "$1 $2")}</strong>
-                      </div>
-                      <div className="pairing-meta">
-                        <button
-                          type="button"
-                          className="copyable-address"
-                          onClick={copyPairingAddress}
-                          title="复制监听地址"
-                        >
-                          <span>{hostOffer.address}</span>
-                          <Copy size={14} />
-                        </button>
-                        <span className="expiry">
-                          <Clock3 size={13} /> {secondsLeft} 秒后失效
-                        </span>
-                      </div>
-                    </div>
-                  ) : (
-                    <button type="button" className="secondary-button" onClick={createOffer}>
-                      <KeyRound size={15} /> 生成配对邀请
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="pairing-security-note">
-                <ShieldAlert size={16} />
-                <span>
-                  加入另一台电脑只能在<strong>尚未初始化</strong>的欢迎页中操作。已初始化设备不能覆盖本地保险库。
+              <div className="pairing-meta">
+                <button
+                  type="button"
+                  className="copyable-address"
+                  onClick={copyPairingAddress}
+                  title="复制监听地址"
+                >
+                  <span>{hostOffer.address}</span>
+                  <Copy size={14} />
+                </button>
+                <span className="expiry">
+                  <Clock3 size={13} /> {secondsLeft} 秒后失效
                 </span>
               </div>
             </div>
-
-            <div className="pairing-security-note">
-              <ShieldAlert size={16} />
-              <span>
-                监听地址：{status?.listenAddress || "尚未开始监听"}。仅接受已认证的 Noise
-                连接；配对码 5 分钟后失效，仅可使用一次。
-              </span>
-            </div>
-          </article>
-
-          <article className="surface-card">
-            <header className="card-heading">
-              <span className="card-icon">
-                <Network size={19} />
-              </span>
-              <div>
-                <h2>已配对设备</h2>
-                <p>同一局域网内的已配对设备会自动发现并交换加密快照，由 CRDT 合并并发修改。</p>
-              </div>
-            </header>
-            {!status || status.peers.length === 0 ? (
-              <div className="peer-empty">
-                <span>
-                  <Laptop size={24} />
-                </span>
-                <strong>还没有其他设备</strong>
-                <p>在上方生成配对邀请，然后在另一台电脑输入地址和配对码。</p>
-              </div>
-            ) : (
-              <div className="peer-list">
-                {status.peers.map((peer) => (
-                  <div className="peer-row" key={peer.deviceId}>
-                    <span className={`peer-device-icon state-${peer.state}`}>
-                      <Laptop size={19} />
-                    </span>
-                    <div className="peer-main">
-                      <strong>{peer.deviceName || "未命名设备"}</strong>
-                      <span>
-                        {peer.address || "等待局域网发现"} · {peer.deviceId.slice(0, 8)}
-                      </span>
-                      {peer.error && <em>{peer.error}</em>}
-                    </div>
-                    <div className="peer-state">
-                      <span className={`state-dot state-${peer.state}`} />
-                      {STATE_LABELS[peer.state]}
-                    </div>
-                    <div className="peer-sync-time">
-                      {peer.lastSyncAt
-                        ? new Date(peer.lastSyncAt).toLocaleTimeString("zh-CN", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })
-                        : "从未同步"}
-                    </div>
-                    <button
-                      type="button"
-                      className="icon-button danger-hover"
-                      aria-label={`撤销 ${peer.deviceName || "设备"}`}
-                      title="撤销设备"
-                      disabled={!peer.paired || peer.state === "revoked"}
-                      onClick={() => setRevokePeer(peer)}
-                    >
-                      <Unplug size={16} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </article>
-        </div>
-
-        <aside className="sync-side-column">
-          <article className="surface-card security-card">
-            <div className="security-card-top">
-              <ShieldCheck size={24} />
-              <span>SYNC SAFETY</span>
-            </div>
-            <h2>同步前后，密钥都不离机</h2>
-            <ul>
-              <li>
-                <CheckCircle2 size={15} /> 连接先经过 Noise XX 握手与双向密钥固定
-              </li>
-              <li>
-                <CheckCircle2 size={15} /> 同步帧使用当前代际密钥独立加密
-              </li>
-              <li>
-                <CheckCircle2 size={15} /> 同一字段的并发修改不会静默覆盖
-              </li>
-              <li>
-                <CheckCircle2 size={15} /> 锁库后立即停止监听并清除内存密钥
-              </li>
-            </ul>
-            <div className="security-card-warning">
-              <AlertTriangle size={16} />
-              <p>
-                撤销设备后，它已有的旧副本无法被远程擦除。请同时轮换其中保存过的凭据，或使用“压缩并轮换密钥”清理历史。
-              </p>
-            </div>
-          </article>
-
-          <article className="surface-card quick-facts">
-            <h3>当前同步边界</h3>
-            <dl>
-              <div>
-                <dt>传输方式</dt>
-                <dd>TCP · Noise XX</dd>
-              </div>
-              <div>
-                <dt>数据合并</dt>
-                <dd>Automerge CRDT</dd>
-              </div>
-              <div>
-                <dt>运行条件</dt>
-                <dd>设备解锁并运行</dd>
-              </div>
-              <div>
-                <dt>网络范围</dt>
-                <dd>专用网络 / 同网段</dd>
-              </div>
-            </dl>
-            <button type="button" className="text-button" onClick={onLock}>
-              <ArrowUpFromLine size={14} /> 返回并锁定保险库
+          ) : (
+            <button type="button" className="secondary-button" onClick={createOffer}>
+              <KeyRound size={15} /> 生成配对邀请
             </button>
-          </article>
-        </aside>
+          )}
+
+          <div className="pairing-divider">
+            <span>或者，从另一台电脑加入</span>
+          </div>
+
+          <p className="pairing-join-note">合并本机 {itemCount} 条记录后加入对方保险库</p>
+          <form
+            className="join-grid"
+            onSubmit={(event) => {
+              event.preventDefault();
+              submitJoinForm();
+            }}
+          >
+            <label>
+              <span>主机地址</span>
+              <input
+                className="text-input"
+                type="text"
+                inputMode="url"
+                autoComplete="off"
+                placeholder="192.168.1.20:48765"
+                value={joinAddress}
+                disabled={joinBusy}
+                onChange={(event) => setJoinAddress(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>8 位配对码</span>
+              <input
+                className="text-input code-input"
+                type="text"
+                inputMode="text"
+                autoComplete="one-time-code"
+                maxLength={8}
+                placeholder="ABCD2345"
+                value={joinCode}
+                disabled={joinBusy}
+                onChange={(event) =>
+                  setJoinCode(
+                    event.target.value
+                      .toUpperCase()
+                      .replace(/[^2-9A-HJ-NP-Z]/g, "")
+                      .slice(0, 8),
+                  )
+                }
+              />
+            </label>
+            <button
+              type="submit"
+              className="secondary-button join-button"
+              disabled={joinBusy}
+            >
+              <ArrowDownToLine size={15} /> 加入并合并
+            </button>
+          </form>
+          {joinError && !joinConfirm && (
+            <div className="inline-error" role="alert">
+              <AlertTriangle size={15} />
+              <span>{joinError}</span>
+            </div>
+          )}
+        </article>
+
+        <article className="surface-card">
+          <header className="card-heading">
+            <span className="card-icon">
+              <Network size={19} />
+            </span>
+            <h2>已配对设备</h2>
+          </header>
+          {!status || status.peers.length === 0 ? (
+            <div className="peer-empty">
+              <span>
+                <Laptop size={24} />
+              </span>
+              <strong>还没有其他设备</strong>
+            </div>
+          ) : (
+            <div className="peer-list">
+              {status.peers.map((peer) => (
+                <div className="peer-row" key={peer.deviceId}>
+                  <span className={`peer-device-icon state-${peer.state}`}>
+                    <Laptop size={19} />
+                  </span>
+                  <div className="peer-main">
+                    <strong>{peer.deviceName || "未命名设备"}</strong>
+                    <span>
+                      {peer.address || "等待局域网发现"} · {peer.deviceId.slice(0, 8)}
+                    </span>
+                    {peer.error && <em>{peer.error}</em>}
+                  </div>
+                  <div className="peer-state">
+                    <span className={`state-dot state-${peer.state}`} />
+                    {STATE_LABELS[peer.state]}
+                  </div>
+                  <div className="peer-sync-time">
+                    {peer.lastSyncAt
+                      ? new Date(peer.lastSyncAt).toLocaleTimeString("zh-CN", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : "从未同步"}
+                  </div>
+                  <button
+                    type="button"
+                    className="text-button peer-address-button"
+                    aria-label={`修改 ${peer.deviceName || "设备"} 的连接地址`}
+                    title="手动更新监听地址并重连"
+                    disabled={!peer.paired || peer.state === "revoked"}
+                    onClick={() => openAddressEditor(peer)}
+                  >
+                    <Link2 size={13} /> 改地址
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button danger-hover"
+                    aria-label={`撤销 ${peer.deviceName || "设备"}`}
+                    title="撤销设备"
+                    disabled={!peer.paired || peer.state === "revoked"}
+                    onClick={() => setRevokePeer(peer)}
+                  >
+                    <Unplug size={16} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </article>
       </div>
+
+      <Modal
+        open={joinConfirm}
+        title="加入另一台电脑的保险库？"
+        onClose={() => {
+          if (joinBusy) return;
+          setJoinConfirm(false);
+          setJoinError(null);
+        }}
+        width="460px"
+      >
+        <div className="danger-callout">
+          <AlertTriangle size={18} />
+          <p>
+            <strong>确认要合并本机记录吗？</strong>
+            本机现有的 {itemCount} 条记录会合并到对方保险库；加入后需要用对方的主密码解锁，本机原主密码作废；本机原先配对的设备会失效，需要重新配对。
+          </p>
+        </div>
+        {joinError && (
+          <div className="inline-error" role="alert">
+            <AlertTriangle size={15} />
+            <span>{joinError}</span>
+          </div>
+        )}
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={joinBusy}
+            onClick={() => {
+              setJoinConfirm(false);
+              setJoinError(null);
+            }}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="primary-button"
+            disabled={joinBusy}
+            onClick={() => void confirmJoin()}
+          >
+            {joinBusy ? (
+              <LoaderCircle size={15} className="spin" />
+            ) : (
+              <ArrowDownToLine size={15} />
+            )}
+            {joinBusy ? "正在加入…" : "确认加入"}
+          </button>
+        </div>
+      </Modal>
 
       <Modal
         open={Boolean(revokePeer)}
@@ -452,6 +511,52 @@ export function SyncPanel({ notify, onLock }: { notify: Notify; onLock: () => vo
             {revoking ? "正在撤销…" : "确认撤销设备"}
           </button>
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(editPeer)}
+        title="更新连接地址"
+        description="填写对方“局域网同步”页显示的监听地址，保存后立即重连。"
+        onClose={() => !connecting && setEditPeer(null)}
+        width="420px"
+      >
+        <form
+          className="settings-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void confirmAddressUpdate();
+          }}
+        >
+          {editError && (
+            <div className="inline-error" role="alert">
+              <AlertTriangle size={15} />
+              <span>{editError}</span>
+            </div>
+          )}
+          <label>
+            <span>{editPeer?.deviceName || "对方设备"} · 监听地址</span>
+            <input
+              className="text-input"
+              type="text"
+              placeholder="192.168.1.20:48765"
+              aria-label="监听地址"
+              value={editAddress}
+              disabled={connecting}
+              autoFocus
+              onChange={(event) => setEditAddress(event.target.value)}
+            />
+          </label>
+          <div className="modal-actions">
+            <button
+              type="submit"
+              className="primary-button"
+              disabled={connecting || !editAddress.trim()}
+            >
+              {connecting ? <LoaderCircle size={16} className="spin" /> : <Link2 size={15} />}
+              {connecting ? "正在连接…" : "保存并重连"}
+            </button>
+          </div>
+        </form>
       </Modal>
     </section>
   );

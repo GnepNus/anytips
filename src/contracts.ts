@@ -123,3 +123,10 @@ export interface SyncReport {
   finishedAt: number;
 }
 
+export interface ShortcutStatus {
+  quickSearch: string;
+  quickCapture: string;
+  quickSearchActive: boolean;
+  quickCaptureActive: boolean;
+}
+

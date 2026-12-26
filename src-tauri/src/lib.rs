@@ -1,4 +1,5 @@
 mod commands;
+mod shortcuts;
 mod state;
 mod sync_manager;
 
@@ -9,8 +10,9 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::ShortcutState;
 
+use crate::shortcuts::{QuickAction, ShortcutBindings};
 use crate::state::AppState;
 
 fn data_root() -> PathBuf {
@@ -70,12 +72,27 @@ fn build_quick_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let bindings = app.state::<ShortcutBindings>();
+    let status = bindings.status();
     let show = MenuItem::with_id(app, "show", "打开 AnyTips", true, None::<&str>)?;
-    let quick = MenuItem::with_id(app, "quick", "快捷查找  Ctrl+Alt+Space", true, None::<&str>)?;
-    let capture = MenuItem::with_id(app, "capture", "快速记录  Ctrl+Alt+N", true, None::<&str>)?;
+    let quick = MenuItem::with_id(
+        app,
+        "quick",
+        format!("快捷查找  {}", status.quick_search),
+        true,
+        None::<&str>,
+    )?;
+    let capture = MenuItem::with_id(
+        app,
+        "capture",
+        format!("快速记录  {}", status.quick_capture),
+        true,
+        None::<&str>,
+    )?;
     let lock = MenuItem::with_id(app, "lock", "锁定保险库", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &quick, &capture, &lock, &quit])?;
+    bindings.set_tray_items(quick.clone(), capture.clone());
 
     TrayIconBuilder::with_id("anytips-tray")
         .tooltip("AnyTips")
@@ -112,45 +129,40 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn setup_shortcuts(app: &tauri::App) {
-    let search = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-    let capture = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyN);
-    for shortcut in [search, capture] {
-        if let Err(error) = app.global_shortcut().register(shortcut) {
-            eprintln!("无法注册全局快捷键 {shortcut:?}：{error}");
-        }
-    }
+fn setup_shortcuts(app: &AppHandle) {
+    app.state::<ShortcutBindings>().register_configured(app);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let search_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-    let capture_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyN);
-
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    if shortcut == &search_shortcut {
-                        show_quick(app, false);
-                    } else if shortcut == &capture_shortcut {
-                        show_quick(app, true);
+                    let Some(bindings) = app.try_state::<ShortcutBindings>() else {
+                        return;
+                    };
+                    match bindings.action_for(shortcut) {
+                        Some(QuickAction::Search) => show_quick(app, false),
+                        Some(QuickAction::Capture) => show_quick(app, true),
+                        None => {}
                     }
                 })
                 .build(),
         )
         .setup(|app| {
             let root = data_root();
-            app.manage(AppState::new(root).map_err(std::io::Error::other)?);
+            app.manage(AppState::new(root.clone()).map_err(std::io::Error::other)?);
+            app.manage(ShortcutBindings::new(root));
             build_quick_window(app.handle())?;
             setup_tray(app)?;
-            setup_shortcuts(app);
+            setup_shortcuts(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -183,6 +195,9 @@ pub fn run() {
             commands::sync_join_offer,
             commands::sync_now,
             commands::sync_revoke_peer,
+            commands::sync_update_peer_address,
+            commands::shortcut_get,
+            commands::shortcut_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AnyTips");

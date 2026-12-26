@@ -76,8 +76,8 @@ describe("join from a paired device", () => {
 
     await waitFor(() => expect(apiMocks.syncJoinOffer).toHaveBeenCalledWith("192.168.1.20:48765", "ABCD2345"));
     expect(apiMocks.vaultStatus).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("heading", { name: "加入成功，现在解锁" })).toBeInTheDocument();
-    expect(screen.getByText(/请输入两台电脑共用的主密码解锁/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "解锁" })).toBeInTheDocument();
+    expect(screen.getByText("加入成功，请输入共用主密码解锁。")).toBeInTheDocument();
     expect(screen.getByLabelText("主密码")).toBeInTheDocument();
   });
 
@@ -94,7 +94,39 @@ describe("join from a paired device", () => {
     fireEvent.click(screen.getByRole("button", { name: "核对并加入保险库" }));
 
     expect(await screen.findByText("配对码不正确或已过期")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "加入成功，现在解锁" })).not.toBeInTheDocument();
+    expect(screen.queryByText("加入成功，请输入共用主密码解锁。")).not.toBeInTheDocument();
+  });
+
+  it("explains the merged records when the join came from the sync page", () => {
+    render(<AuthScreen status={joined} onReady={vi.fn()} joinedFromMerge />);
+
+    expect(screen.getByRole("heading", { name: "解锁" })).toBeInTheDocument();
+    expect(
+      screen.getByText("加入成功，请输入该保险库的主密码解锁。本机原有记录已合并。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("新电脑 · 14 条记录")).toBeInTheDocument();
+    expect(screen.getByLabelText("主密码")).toBeInTheDocument();
+    // The welcome-page join panel only belongs to a device without a vault.
+    expect(screen.queryByRole("button", { name: /从已配对电脑加入/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the unlock screen free of join copy when no join happened", () => {
+    render(<AuthScreen status={joined} onReady={vi.fn()} />);
+
+    expect(screen.getByRole("heading", { name: "解锁" })).toBeInTheDocument();
+    expect(screen.queryByText(/加入成功/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/本机原有记录已合并/)).not.toBeInTheDocument();
+  });
+
+  it("asks only for the master password when creating the vault", () => {
+    render(<AuthScreen status={initial} onReady={vi.fn()} />);
+
+    expect(screen.getByRole("heading", { name: "设置主密码" })).toBeInTheDocument();
+    expect(screen.getByText("至少 10 个字符，忘记后无法找回")).toBeInTheDocument();
+    expect(screen.getByLabelText("主密码")).toBeInTheDocument();
+    expect(screen.getByLabelText("确认主密码")).toBeInTheDocument();
+    expect(screen.getByLabelText("设备名")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "创建保险库" })).toBeInTheDocument();
   });
 });
 

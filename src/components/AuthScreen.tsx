@@ -1,37 +1,27 @@
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useState } from "react";
 import {
   ArrowRight,
   CheckCircle2,
   Eye,
   EyeOff,
-  KeyRound,
   Link2,
   LoaderCircle,
-  LockKeyhole,
   Monitor,
-  Network,
   ShieldAlert,
-  ShieldCheck,
 } from "lucide-react";
 import { syncJoinOffer, vaultInit, vaultStatus, vaultUnlock } from "../api";
 import type { VaultStatus } from "../contracts";
 import { BrandMark, ErrorBanner } from "./ui";
 
-function passwordScore(password: string): number {
-  let score = 0;
-  if (password.length >= 10) score += 1;
-  if (password.length >= 14) score += 1;
-  if (/[a-z]/i.test(password) && /\d/.test(password)) score += 1;
-  if (/[^a-zA-Z0-9]/.test(password)) score += 1;
-  return score;
-}
-
 export function AuthScreen({
   status,
   onReady,
+  joinedFromMerge = false,
 }: {
   status: VaultStatus;
   onReady: (status: VaultStatus) => void;
+  /** True when this device just joined another vault from the sync page. */
+  joinedFromMerge?: boolean;
 }) {
   const initializing = !status.initialized;
   const [password, setPassword] = useState("");
@@ -45,9 +35,10 @@ export function AuthScreen({
   const [joinCode, setJoinCode] = useState("");
   const [joinBusy, setJoinBusy] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
-  const [joinedNotice, setJoinedNotice] = useState(false);
+  const [joinNotice, setJoinNotice] = useState<"pair" | "merge" | null>(
+    joinedFromMerge ? "merge" : null,
+  );
 
-  const score = useMemo(() => passwordScore(password), [password]);
   const strongEnough = password.length >= 10;
 
   async function handleSubmit(event: FormEvent) {
@@ -109,7 +100,7 @@ export function AuthScreen({
       if (!nextStatus.initialized) {
         throw new Error("配对请求未完成，或另一台电脑尚未确认。请重新生成配对码后再试。");
       }
-      setJoinedNotice(true);
+      setJoinNotice("pair");
       setJoinOpen(false);
       setJoinAddress("");
       setJoinCode("");
@@ -134,88 +125,35 @@ export function AuthScreen({
       <section className="auth-story">
         <BrandMark />
         <div className="auth-story-copy">
-          <span className="eyebrow">
-            <span className="eyebrow-dot" />
-            {initializing ? "LOCAL-FIRST VAULT" : "WELCOME BACK"}
-          </span>
           <h1>
             零散信息，
             <br />
             随时想得起来。
           </h1>
-          <p>
-            主机、网址与重要注意事项，都安静地保存在这台电脑上。需要时，一个快捷键就能找到并复制。
-          </p>
         </div>
-
-        <div className="auth-feature-grid">
-          <div className="auth-feature">
-            <span>
-              <ShieldCheck size={18} />
-            </span>
-            <div>
-              <strong>整库静态加密</strong>
-              <small>SQLCipher + Argon2id，不落明文搜索索引</small>
-            </div>
-          </div>
-          <div className="auth-feature">
-            <span>
-              <Network size={18} />
-            </span>
-            <div>
-              <strong>局域网自有同步</strong>
-              <small>点对点发现，无云端账号与中心服务器</small>
-            </div>
-          </div>
-          <div className="auth-feature">
-            <span>
-              <KeyRound size={18} />
-            </span>
-            <div>
-              <strong>凭据按需显露</strong>
-              <small>默认掩码，敏感字段不会出现在列表缓存</small>
-            </div>
-          </div>
-        </div>
-
-        <p className="auth-footnote">
-          <LockKeyhole size={14} />
-          数据只属于你。没有恢复码，也没有云端后门。
-        </p>
       </section>
 
       <section className="auth-panel-wrap">
         <form className="auth-panel" onSubmit={handleSubmit} data-testid="auth-form">
-          <div className="auth-panel-icon">
-            {initializing ? <ShieldCheck size={24} /> : <LockKeyhole size={24} />}
-          </div>
           <div className="auth-panel-heading">
-            <span>{initializing ? "创建你的隐私保险库" : "保险库已锁定"}</span>
-            <h2>
-              {initializing
-                ? "先设置一把主密码"
-                : joinedNotice
-                  ? "加入成功，现在解锁"
-                  : "输入主密码继续"}
-            </h2>
-            <p>
-              {initializing
-                ? "所有电脑共用这套密码。密码本身不会上传或同步，只用于本机加密和解锁。"
-                : joinedNotice
-                  ? "保险库已从已配对电脑安全接收。请输入两台电脑共用的主密码解锁。"
-                  : status.vaultId
-                    ? `设备 ${status.deviceName} · ${status.itemCount} 条记录`
-                    : "请验证你的身份"}
-            </p>
+            <h2>{initializing ? "设置主密码" : "解锁"}</h2>
+            {initializing ? (
+              <p>至少 10 个字符，忘记后无法找回</p>
+            ) : status.vaultId ? (
+              <p>
+                {status.deviceName} · {status.itemCount} 条记录
+              </p>
+            ) : null}
           </div>
 
           {error && <ErrorBanner message={error} />}
-          {!initializing && joinedNotice && (
+          {!initializing && joinNotice && (
             <div className="join-success-note" role="status">
               <CheckCircle2 size={17} />
               <p>
-                <strong>设备配对完成。</strong>
-                加密保险库已保存在本机，尚未解锁；请输入共用主密码继续。
+                {joinNotice === "merge"
+                  ? "加入成功，请输入该保险库的主密码解锁。本机原有记录已合并。"
+                  : "加入成功，请输入共用主密码解锁。"}
               </p>
             </div>
           )}
@@ -245,45 +183,22 @@ export function AuthScreen({
           </div>
 
           {initializing && (
-            <div className="password-meter" aria-label={`密码强度 ${score}/4`}>
-              <div className="password-meter-bars">
-                {[0, 1, 2, 3].map((index) => (
-                  <span
-                    key={index}
-                    className={index < score ? "is-filled" : ""}
-                    data-strength={score}
-                  />
-                ))}
-              </div>
-              <small>
-                {score <= 1
-                  ? "建议混合大小写、数字与符号"
-                  : score === 2
-                    ? "可以使用，再长一点会更安全"
-                    : score === 3
-                      ? "强度良好"
-                      : "强度很高"}
-              </small>
-            </div>
-          )}
-
-          {initializing && (
             <>
               <label className="form-label" htmlFor="confirm-password">
-                再次输入主密码
+                确认主密码
               </label>
               <input
                 id="confirm-password"
                 className="text-input"
                 type={showPassword ? "text" : "password"}
                 autoComplete="new-password"
-                placeholder="确认没有输错"
+                placeholder="再次输入主密码"
                 value={confirmPassword}
                 onChange={(event) => setConfirmPassword(event.target.value)}
               />
 
               <label className="form-label" htmlFor="device-name">
-                这台设备叫什么
+                设备名
               </label>
               <div className="input-with-icon">
                 <Monitor size={16} />
@@ -296,32 +211,13 @@ export function AuthScreen({
                   onChange={(event) => setDeviceName(event.target.value)}
                 />
               </div>
-
-              <div className="security-note">
-                <ShieldAlert size={18} />
-                <p>
-                  <strong>请记住主密码。</strong>
-                  没有任何恢复码；如果所有已配对设备都丢失或无法解锁，数据将永久不可恢复。
-                </p>
-              </div>
             </>
           )}
 
           <button className="primary-button auth-submit" type="submit" disabled={busy}>
-            <span>{busy ? "正在处理…" : initializing ? "创建加密保险库" : "解锁"}</span>
+            <span>{busy ? "正在处理…" : initializing ? "创建保险库" : "解锁"}</span>
             {!busy && <ArrowRight size={17} />}
           </button>
-
-          {initializing && (
-            <div className="auth-checks" aria-label="初始化行为说明">
-              <span>
-                <CheckCircle2 size={14} /> 密钥仅保存在本机
-              </span>
-              <span>
-                <CheckCircle2 size={14} /> 可稍后配对局域网设备
-              </span>
-            </div>
-          )}
 
           {initializing && (
             <div className={`join-device-panel ${joinOpen ? "is-open" : ""}`}>
@@ -336,10 +232,7 @@ export function AuthScreen({
               >
                 <span>
                   <Link2 size={16} />
-                  <span>
-                    <strong>从已配对电脑加入</strong>
-                    <small>这台电脑已经有 AnyTips 保险库？输入配对码直接接入</small>
-                  </span>
+                  <strong>从已配对电脑加入</strong>
                 </span>
                 <ArrowRight size={15} className={joinOpen ? "is-rotated" : ""} />
               </button>
@@ -347,8 +240,7 @@ export function AuthScreen({
               {joinOpen && (
                 <div className="join-device-body">
                   <p className="join-device-steps">
-                    先在另一台<strong>已解锁</strong>的电脑打开“局域网同步”，生成配对邀请；在新电脑输入对方显示的
-                    8 位配对码即可完成安全配对。
+                    先在已解锁的电脑打开局域网同步，生成配对码。
                   </p>
                   {joinError && (
                     <div className="inline-error" role="alert">
@@ -417,10 +309,6 @@ export function AuthScreen({
                     )}
                     {joinBusy ? "正在向主机核对配对码…" : "核对并加入保险库"}
                   </button>
-                  <small className="join-device-hint">
-                    配对只交换加密后的保险库与密钥包裹，不会发送主密码。若配对失败，请确认两台电脑位于同一局域网且主机端
-                    AnyTips 已解锁运行。
-                  </small>
                 </div>
               )}
             </div>
@@ -430,4 +318,3 @@ export function AuthScreen({
     </main>
   );
 }
-

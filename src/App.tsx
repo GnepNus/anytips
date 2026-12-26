@@ -27,6 +27,9 @@ export default function App() {
     [],
   );
   const [status, setStatus] = useState<VaultStatus | null>(null);
+  // Set when this device joined another vault from the sync page, so the
+  // unlock screen can explain that local records were merged.
+  const [joinedFromMerge, setJoinedFromMerge] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -190,7 +193,14 @@ export default function App() {
   return (
     <>
       {!status.initialized || !status.unlocked ? (
-        <AuthScreen status={status} onReady={setStatus} />
+        <AuthScreen
+          status={status}
+          joinedFromMerge={joinedFromMerge}
+          onReady={(next) => {
+            setJoinedFromMerge(false);
+            setStatus(next);
+          }}
+        />
       ) : quickMode ? (
         <QuickPalette
           status={status}
@@ -204,6 +214,7 @@ export default function App() {
           status={status}
           onStatusChange={setStatus}
           onLocked={handleLocked}
+          onJoinedMerge={() => setJoinedFromMerge(true)}
           notify={notify}
         />
       )}

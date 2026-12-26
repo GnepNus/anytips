@@ -9,10 +9,12 @@ import type {
   ItemType,
   PairingOffer,
   SearchHit,
+  ShortcutStatus,
   SyncReport,
   SyncStatus,
   VaultStatus,
 } from "./contracts";
+import { DEFAULT_SHORTCUTS } from "./shortcuts";
 
 type TauriWindow = Window & {
   __TAURI_INTERNALS__?: unknown;
@@ -136,6 +138,18 @@ export function syncRevokePeer(deviceId: string): Promise<void> {
   return call("sync_revoke_peer", { deviceId });
 }
 
+export function syncUpdatePeerAddress(deviceId: string, address: string): Promise<SyncReport> {
+  return call("sync_update_peer_address", { deviceId, address });
+}
+
+export function shortcutGet(): Promise<ShortcutStatus> {
+  return call("shortcut_get");
+}
+
+export function shortcutSet(quickSearch: string, quickCapture: string): Promise<ShortcutStatus> {
+  return call("shortcut_set", { quickSearch, quickCapture });
+}
+
 interface MockField {
   id: string;
   label: string;
@@ -165,6 +179,8 @@ interface MockState {
   vaultId: string | null;
   epoch: number;
   items: Map<string, MockItem>;
+  quickSearchShortcut: string;
+  quickCaptureShortcut: string;
 }
 
 const mock: MockState = {
@@ -176,7 +192,51 @@ const mock: MockState = {
   vaultId: null,
   epoch: 0,
   items: new Map(),
+  quickSearchShortcut: DEFAULT_SHORTCUTS.quickSearch,
+  quickCaptureShortcut: DEFAULT_SHORTCUTS.quickCapture,
 };
+
+function normalizeMockAccelerator(input: string): string {
+  const tokens = input
+    .split("+")
+    .map((token) => token.trim())
+    .filter(Boolean);
+  if (tokens.length < 2) {
+    throw new Error(`快捷键 ${input.trim() || "(空)"} 至少需要一个修饰键（Ctrl、Alt、Shift 或 Win）`);
+  }
+  const mods = new Set<string>();
+  const key = tokens[tokens.length - 1];
+  for (const token of tokens.slice(0, -1)) {
+    const lower = token.toLowerCase();
+    if (lower === "ctrl" || lower === "control") mods.add("Ctrl");
+    else if (lower === "alt" || lower === "option") mods.add("Alt");
+    else if (lower === "shift") mods.add("Shift");
+    else if (["super", "win", "meta", "cmd", "command"].includes(lower)) mods.add("Super");
+    else throw new Error(`无法识别的快捷键组合：${input.trim()}`);
+  }
+  if (mods.size === 0) {
+    throw new Error(`快捷键 ${input.trim()} 至少需要一个修饰键（Ctrl、Alt、Shift 或 Win）`);
+  }
+  const lowerKey = key.toLowerCase();
+  let label = key;
+  if (/^key[a-z]$/i.test(key)) label = key.slice(3).toUpperCase();
+  else if (/^digit[0-9]$/i.test(key)) label = key.slice(5);
+  else if (key.length === 1) label = key.toUpperCase();
+  else if (lowerKey === "space") label = "Space";
+  else if (/^f\d{1,2}$/i.test(key)) label = key.toUpperCase();
+  else throw new Error(`无法识别的快捷键组合：${input.trim()}`);
+  const order = ["Ctrl", "Alt", "Shift", "Super"];
+  return [...order.filter((mod) => mods.has(mod)), label].join("+");
+}
+
+function mockShortcutStatus(): ShortcutStatus {
+  return {
+    quickSearch: mock.quickSearchShortcut,
+    quickCapture: mock.quickCaptureShortcut,
+    quickSearchActive: true,
+    quickCaptureActive: true,
+  };
+}
 
 let mockSaveRevision = Date.now();
 
@@ -496,14 +556,54 @@ async function mockInvoke<T>(command: string, args: Record<string, unknown> = {}
             role: "host",
           } satisfies PairingOffer;
         }
-      case "sync_join_offer":
-        throw new Error("浏览器预览不支持局域网配对，请在两个 AnyTips 桌面实例之间操作");
+      case "sync_join_offer": {
+        const address = String(args.address ?? "").trim();
+        const code = String(args.code ?? "").trim();
+        if (!/^(\[[0-9a-fA-F:]+\]|[^:\s]+):\d{1,5}$/.test(address)) {
+          throw new Error("地址格式应为 IP:端口，例如 192.168.1.20:48765");
+        }
+        if (!/^[2-9A-HJ-NP-Z]{8}$/i.test(code)) {
+          throw new Error("配对码应为 8 位字母数字（不含 0、1、I、O）");
+        }
+        if (!mock.initialized) {
+          throw new Error("浏览器预览不支持局域网配对，请在两个 AnyTips 桌面实例之间操作");
+        }
+        if (!mock.unlocked) throw new Error("请先解锁本机保险库，再加入另一台电脑");
+        // The host merges this device's records and hands back its own vault,
+        // so the preview ends up locked on the other machine's vault. Local
+        // records stay visible once unlocked, as they were merged, and the
+        // password is kept so the preview remains usable.
+        mock.unlocked = false;
+        mock.vaultId = crypto.randomUUID();
+        return {
+          sessionId: crypto.randomUUID(),
+          code,
+          address,
+          expiresAt: Date.now() + 300_000,
+          role: "join",
+        } satisfies PairingOffer;
+      }
       case "sync_now":
         requireUnlocked();
         return [] satisfies SyncReport[];
       case "sync_revoke_peer":
         requireUnlocked();
         return null;
+      case "sync_update_peer_address":
+        requireUnlocked();
+        throw new Error("浏览器预览不支持连接局域网设备");
+      case "shortcut_get":
+        return mockShortcutStatus();
+      case "shortcut_set": {
+        const quickSearch = normalizeMockAccelerator(String(args.quickSearch ?? ""));
+        const quickCapture = normalizeMockAccelerator(String(args.quickCapture ?? ""));
+        if (quickSearch === quickCapture) {
+          throw new Error("快速搜索和快速记录不能使用相同的快捷键");
+        }
+        mock.quickSearchShortcut = quickSearch;
+        mock.quickCaptureShortcut = quickCapture;
+        return mockShortcutStatus();
+      }
       default:
         throw new Error(`未实现的命令：${command}`);
     }
@@ -519,6 +619,8 @@ export function resetMockForTests() {
   mock.vaultId = null;
   mock.epoch = 0;
   mock.items.clear();
+  mock.quickSearchShortcut = DEFAULT_SHORTCUTS.quickSearch;
+  mock.quickCaptureShortcut = DEFAULT_SHORTCUTS.quickCapture;
 }
 
 export function seedMockForTests(items: ItemInput[]): ItemDetail[] {

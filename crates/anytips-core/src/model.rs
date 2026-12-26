@@ -125,7 +125,7 @@ pub struct ConflictInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct StoredField {
+pub struct StoredField {
     pub id: String,
     pub label: String,
     pub value: String,
@@ -134,7 +134,7 @@ pub(crate) struct StoredField {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct StoredItem {
+pub struct StoredItem {
     pub id: String,
     pub item_type: ItemType,
     pub title: String,

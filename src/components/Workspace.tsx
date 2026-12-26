@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Clipboard,
   Command,
   FileKey2,
   Layers3,
@@ -11,9 +10,7 @@ import {
   Plus,
   Search,
   Settings,
-  ShieldCheck,
   StickyNote,
-  Tag,
   X,
 } from "lucide-react";
 import {
@@ -24,6 +21,7 @@ import {
   listItems,
   searchItems,
   updateItem,
+  vaultStatus,
 } from "../api";
 import type {
   ItemDetail,
@@ -52,34 +50,28 @@ const FILTER_LABELS: Record<LibraryFilter, string> = {
   pinned: "置顶",
 };
 
-function applyLibraryFilters(
-  hits: SearchHit[],
-  filter: LibraryFilter,
-  tagFilter: string | null,
-): SearchHit[] {
-  let visible = hits;
-  if (filter === "pinned") visible = visible.filter((hit) => hit.item.pinned);
-  else if (filter !== "all") {
-    visible = visible.filter((hit) => hit.item.itemType === filter);
-  }
-  if (tagFilter) visible = visible.filter((hit) => hit.item.tags.includes(tagFilter));
-  return visible;
+function applyLibraryFilters(hits: SearchHit[], filter: LibraryFilter): SearchHit[] {
+  if (filter === "pinned") return hits.filter((hit) => hit.item.pinned);
+  if (filter === "all") return hits;
+  return hits.filter((hit) => hit.item.itemType === filter);
 }
 
 export function Workspace({
   status,
   onStatusChange,
   onLocked,
+  onJoinedMerge,
   notify,
 }: {
   status: VaultStatus;
   onStatusChange: (status: VaultStatus) => void;
   onLocked: () => void;
+  /** Reported after this device joined another vault from the sync page. */
+  onJoinedMerge: () => void;
   notify: Notify;
 }) {
   const [page, setPage] = useState<Page>("library");
   const [filter, setFilter] = useState<LibraryFilter>("all");
-  const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [allItems, setAllItems] = useState<ItemSummary[]>([]);
   const [results, setResults] = useState<SearchHit[]>([]);
@@ -123,7 +115,7 @@ export function Workspace({
           .then((hits) => {
             if (!current) return;
             if (!trimmed) setAllItems(hits.map((hit) => hit.item));
-            setResults(applyLibraryFilters(hits, filter, tagFilter));
+            setResults(applyLibraryFilters(hits, filter));
           })
           .catch((cause) => {
             if (!current) return;
@@ -139,7 +131,7 @@ export function Workspace({
       current = false;
       window.clearTimeout(timer);
     };
-  }, [filter, query, revision, tagFilter]);
+  }, [filter, query, revision]);
 
   useEffect(() => {
     if (page !== "library") return;
@@ -163,12 +155,12 @@ export function Workspace({
       void request
         .then((hits) => {
           if (!trimmed) setAllItems(hits.map((hit) => hit.item));
-          setResults(applyLibraryFilters(hits, filter, tagFilter));
+          setResults(applyLibraryFilters(hits, filter));
         })
         .catch(() => undefined);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [page, filter, query, tagFilter]);
+  }, [page, filter, query]);
 
   useEffect(() => {
     if (!selectedId || selectedId === selectedItem?.id) return;
@@ -208,14 +200,6 @@ export function Workspace({
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [page]);
 
-  const tagCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const item of allItems) {
-      for (const tag of item.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-    }
-    return [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
-  }, [allItems]);
-
   const navCounts = useMemo(
     () => ({
       all: allItems.length,
@@ -227,20 +211,8 @@ export function Workspace({
     [allItems],
   );
 
-  const hitByItem = useMemo(
-    () => new Map(results.map((hit) => [hit.item.id, hit])),
-    [results],
-  );
-
   function chooseFilter(next: LibraryFilter) {
     setFilter(next);
-    setTagFilter(null);
-    setPage("library");
-  }
-
-  function chooseTag(tag: string) {
-    setTagFilter(tag);
-    setFilter("all");
     setPage("library");
   }
 
@@ -353,11 +325,7 @@ export function Workspace({
     onLocked();
   }
 
-  const activeHeading = tagFilter
-    ? `#${tagFilter}`
-    : query.trim()
-      ? "搜索结果"
-      : FILTER_LABELS[filter];
+  const activeHeading = query.trim() ? "搜索结果" : FILTER_LABELS[filter];
 
   return (
     <div className="app-shell">
@@ -378,61 +346,40 @@ export function Workspace({
         <nav className="sidebar-nav" aria-label="记录分类">
           <span className="nav-section-label">保险库</span>
           <SidebarItem
-            active={page === "library" && filter === "all" && !tagFilter}
+            active={page === "library" && filter === "all"}
             icon={<Layers3 size={16} />}
             label="全部记录"
             count={navCounts.all}
             onClick={() => chooseFilter("all")}
           />
           <SidebarItem
-            active={page === "library" && filter === "note" && !tagFilter}
+            active={page === "library" && filter === "note"}
             icon={<StickyNote size={16} />}
             label="通用记录"
             count={navCounts.note}
             onClick={() => chooseFilter("note")}
           />
           <SidebarItem
-            active={page === "library" && filter === "host" && !tagFilter}
+            active={page === "library" && filter === "host"}
             icon={<FileKey2 size={16} />}
             label="主机信息"
             count={navCounts.host}
             onClick={() => chooseFilter("host")}
           />
           <SidebarItem
-            active={page === "library" && filter === "url" && !tagFilter}
+            active={page === "library" && filter === "url"}
             icon={<Command size={16} />}
             label="网址收藏"
             count={navCounts.url}
             onClick={() => chooseFilter("url")}
           />
           <SidebarItem
-            active={page === "library" && filter === "pinned" && !tagFilter}
+            active={page === "library" && filter === "pinned"}
             icon={<MapPin size={16} />}
             label="置顶"
             count={navCounts.pinned}
             onClick={() => chooseFilter("pinned")}
           />
-
-          {tagCounts.length > 0 && (
-            <>
-              <span className="nav-section-label tag-section-label">
-                <Tag size={12} /> 标签
-              </span>
-              <div className="sidebar-tags">
-                {tagCounts.map(([tag, count]) => (
-                  <button
-                    type="button"
-                    key={tag}
-                    className={tagFilter === tag ? "is-active" : ""}
-                    onClick={() => chooseTag(tag)}
-                  >
-                    <span>#{tag}</span>
-                    <small>{count}</small>
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
         </nav>
 
         <div className="sidebar-bottom">
@@ -449,15 +396,7 @@ export function Workspace({
             onClick={() => setPage("settings")}
           />
           <div className="device-card">
-            <span className="device-icon">
-              <ShieldCheck size={16} />
-            </span>
-            <div>
-              <strong>{status.deviceName}</strong>
-              <small>
-                已解锁 · 第 {status.epoch} 代
-              </small>
-            </div>
+            <strong>{status.deviceName}</strong>
             <button
               type="button"
               className="icon-button"
@@ -473,23 +412,32 @@ export function Workspace({
 
       <main className="app-main">
         {page === "sync" ? (
-          <SyncPanel notify={notify} onLock={lockNow} />
-        ) : page === "settings" ? (
-          <SettingsPanel
-            status={status}
-            onStatus={onStatusChange}
-            onLock={lockNow}
+          <SyncPanel
             notify={notify}
+            itemCount={status.itemCount}
+            onJoined={() => {
+              void (async () => {
+                try {
+                  const next = await vaultStatus();
+                  onJoinedMerge();
+                  onStatusChange(next);
+                } catch (cause) {
+                  notify(
+                    "error",
+                    cause instanceof Error ? cause.message : "无法读取加入后的保险库状态",
+                  );
+                }
+              })();
+            }}
           />
+        ) : page === "settings" ? (
+          <SettingsPanel onStatus={onStatusChange} notify={notify} />
         ) : (
           <div className="library-page">
             <section className="library-column">
               <header className="library-header">
                 <div className="library-title-row">
-                  <div>
-                    <span className="eyebrow">ENCRYPTED LIBRARY</span>
-                    <h1>{activeHeading}</h1>
-                  </div>
+                  <h1>{activeHeading}</h1>
                   <button
                     type="button"
                     className="icon-button mobile-new"
@@ -520,12 +468,6 @@ export function Workspace({
                 </div>
                 <div className="library-meta">
                   <span>{loading ? "正在检索…" : `${results.length} 条记录`}</span>
-                  {tagFilter && (
-                    <button type="button" onClick={() => setTagFilter(null)}>
-                      #{tagFilter} <X size={12} />
-                    </button>
-                  )}
-                  {query && <span>支持中文、IP、URL 与轻微拼写错误</span>}
                 </div>
               </header>
 
@@ -540,18 +482,13 @@ export function Workspace({
 
               <div className="record-list">
                 {loading && results.length === 0 ? (
-                  <LoadingState label="正在打开加密索引…" />
+                  <LoadingState label="正在加载…" />
                 ) : results.length === 0 ? (
                   <div className="list-empty">
                     <span>
                       {query ? <Search size={23} /> : <FileKey2 size={23} />}
                     </span>
-                    <strong>{query ? "没有找到记录" : "这里还很安静"}</strong>
-                    <p>
-                      {query
-                        ? "试试更短的关键词，或切换左侧分类。"
-                        : "新建一条主机信息、网址或注意事项，随时用快捷键找回。"}
-                    </p>
+                    <strong>{query ? "没有找到记录" : "还没有记录"}</strong>
                     {!query && (
                       <button
                         type="button"
@@ -587,33 +524,16 @@ export function Workspace({
                             )}
                           </span>
                           <small>{item.preview}</small>
-                          <span className="record-tags">
-                            {item.tags.slice(0, 3).map((tag) => (
-                              <em key={tag}>#{tag}</em>
-                            ))}
-                            {hit.matchedFields
-                              .filter((field) => field !== "凭据")
-                              .slice(0, 2)
-                              .map((field) => (
-                                <em key={field}>匹配：{field}</em>
+                          {item.tags.length > 0 && (
+                            <span className="record-tags">
+                              {item.tags.slice(0, 2).map((tag) => (
+                                <em key={tag}>#{tag}</em>
                               ))}
-                            {hit.secretMatched && (
-                              <em className="secret-match">
-                                <LockKeyhole size={10} /> 凭据值匹配
-                              </em>
-                            )}
-                          </span>
-                        </span>
-                        <span className="record-side">
-                          {item.secretCount > 0 && (
-                            <span className="record-secret" title="包含加密凭据">
-                              <LockKeyhole size={11} /> {item.secretCount}
                             </span>
                           )}
-                          <small>{relativeTime(item.updatedAt)}</small>
                         </span>
-                        <span className="record-enter-hint">
-                          {hit.secretMatched ? "打开" : "复制"} <kbd>↵</kbd>
+                        <span className="record-side">
+                          <small>{relativeTime(item.updatedAt)}</small>
                         </span>
                       </button>
                     );
@@ -645,9 +565,8 @@ export function Workspace({
       <Modal
         open={newDialog}
         title="新建哪一类记录？"
-        description="模板只负责填好常用字段，之后仍可自由增删。"
         onClose={() => setNewDialog(false)}
-        width="680px"
+        width="620px"
       >
         <div className="new-template-grid">
           {TEMPLATE_LIST.map((template) => (
@@ -661,12 +580,6 @@ export function Workspace({
                 <TypeIcon type={template.type} size={22} />
               </span>
               <strong>{template.label}</strong>
-              <p>{template.description}</p>
-              <small>
-                {template.fields.length === 0
-                  ? "标题 + 标签 + 正文"
-                  : `${template.fields.length} 个预置字段 · 凭据自动加密`}
-              </small>
             </button>
           ))}
         </div>

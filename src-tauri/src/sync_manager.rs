@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anytips_core::{VaultBundle, VaultService, VaultStatus};
+use anytips_core::{StoredItem, VaultBundle, VaultService, VaultStatus};
 use anytips_sync::{
     DEFAULT_PAIRING_TTL, DeviceIdentity, MdnsBrowser, MdnsPublisher, PairingCode, PeerRecord,
     PeerRegistry, SecureChannel, decode_public_key,
@@ -67,6 +67,10 @@ struct PairHello {
     device_name: String,
     public_key: String,
     sync_address: Option<String>,
+    /// Records the joining device wants merged into the host vault. Only set
+    /// when the joining device is already initialized and unlocked.
+    #[serde(default)]
+    merge_items_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,16 +402,28 @@ impl SyncManager {
         address: &str,
         code: &str,
     ) -> Result<PairingOffer, String> {
-        let initialized = self
-            .shared
-            .vault
-            .lock()
-            .map_err(|_| "保险库状态锁不可用".to_string())?
-            .status()
-            .initialized;
-        if initialized {
-            return Err("本机已经初始化保险库，只有尚未初始化的电脑可以加入另一台主机".to_string());
-        }
+        // An already initialized device can only join while unlocked: its
+        // records are merged into the host vault before the host's vault
+        // replaces the local one.
+        let merge_items_json = {
+            let vault = self
+                .shared
+                .vault
+                .lock()
+                .map_err(|_| "保险库状态锁不可用".to_string())?;
+            let status = vault.status();
+            if !status.initialized {
+                None
+            } else if !status.unlocked {
+                return Err("请先解锁本机保险库，再加入另一台电脑".to_string());
+            } else {
+                let items = vault
+                    .export_items_for_merge()
+                    .map_err(|error| error.to_string())?;
+                Some(serde_json::to_string(&items).map_err(|error| error.to_string())?)
+            }
+        };
+        let merging = merge_items_json.is_some();
 
         let socket = parse_socket_address(address)?;
         let pairing_code = PairingCode::from_manual(code, DEFAULT_PAIRING_TTL)
@@ -428,6 +444,7 @@ impl SyncManager {
             device_name: identity.name().to_string(),
             public_key: identity.public_key_base64(),
             sync_address: None,
+            merge_items_json,
         };
         drop(identity);
         let hello_bytes = serde_json::to_vec(&hello).map_err(|error| error.to_string())?;
@@ -457,9 +474,17 @@ impl SyncManager {
                 .vault
                 .lock()
                 .map_err(|_| "保险库状态锁不可用".to_string())?;
-            vault
-                .join_vault_bundle(&welcome.meta_json, &db)
-                .map_err(|error| error.to_string())?;
+            if merging {
+                // The host already merged this device's records, so its vault
+                // now replaces the local one.
+                vault
+                    .replace_with_joined_vault(&welcome.meta_json, &db)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                vault
+                    .join_vault_bundle(&welcome.meta_json, &db)
+                    .map_err(|error| error.to_string())?;
+            }
         }
 
         let now = now_ms();
@@ -472,12 +497,28 @@ impl SyncManager {
             last_sync_at: None,
             revoked: false,
         };
-        self.shared
-            .registry
-            .lock()
-            .map_err(|_| "设备注册表锁不可用".to_string())?
-            .upsert(record)
-            .map_err(|error| error.to_string())?;
+        {
+            let mut registry = self
+                .shared
+                .registry
+                .lock()
+                .map_err(|_| "设备注册表锁不可用".to_string())?;
+            // Pairings made by the discarded vault no longer apply; keep only
+            // the host we just joined, then register it.
+            if merging {
+                registry
+                    .retain_only(&welcome.device_id)
+                    .map_err(|error| error.to_string())?;
+            }
+            registry
+                .upsert(record)
+                .map_err(|error| error.to_string())?;
+        }
+        if merging {
+            if let Ok(mut runtime) = self.shared.runtime.lock() {
+                runtime.retain(|device_id, _| device_id == &welcome.device_id);
+            }
+        }
         set_runtime(
             &self.shared,
             &welcome.device_id,
@@ -493,6 +534,57 @@ impl SyncManager {
             expires_at: now_ms().saturating_add(300_000),
             role: "join".to_string(),
         })
+    }
+
+    /// Points a paired peer at a new `IP:port` and immediately tries to sync.
+    /// The peer's listening port is re-rolled on every restart, so when mDNS
+    /// discovery is unavailable the stored address goes stale; this lets the
+    /// user re-enter the address shown on the other machine instead of having
+    /// to reset and re-pair. The address is kept even if the attempt fails.
+    pub fn update_peer_address(
+        &mut self,
+        device_id: &str,
+        address: &str,
+    ) -> Result<SyncReport, String> {
+        let address = address.trim();
+        parse_socket_address(address)?;
+        if !self.shared.running.load(Ordering::SeqCst) {
+            return Err("同步服务尚未启动，请先解锁保险库".to_string());
+        }
+        let record = {
+            let mut registry = self
+                .shared
+                .registry
+                .lock()
+                .map_err(|_| "设备注册表锁不可用".to_string())?;
+            let Some(mut record) = registry.get(device_id).cloned() else {
+                return Err("找不到该已配对设备".to_string());
+            };
+            if record.revoked {
+                return Err(
+                    "该设备已被撤销，不能直接重新连接；请在对方设备清空保险库后重新配对".to_string()
+                );
+            }
+            record.last_address = Some(address.to_string());
+            registry.upsert(record.clone()).map_err(|error| error.to_string())?;
+            record
+        };
+        if let Ok(mut runtime) = self.shared.runtime.lock() {
+            let entry = runtime.entry(device_id.to_string()).or_default();
+            entry.address = Some(address.to_string());
+            entry.state = "discovered".to_string();
+            entry.error = None;
+            entry.last_attempt_at = 0;
+        }
+        let _gate = self
+            .shared
+            .sync_gate
+            .lock()
+            .map_err(|_| "同步任务锁不可用".to_string())?;
+        match sync_with_peer(&self.shared, &record, Duration::from_secs(8)) {
+            Ok(report) => Ok(report),
+            Err(error) => Err(format!("地址已保存，但连接失败：{error}")),
+        }
     }
 
     pub fn sync_now(&mut self) -> Result<Vec<SyncReport>, String> {
@@ -1216,6 +1308,21 @@ fn complete_pairing_host(
         return Err("新设备身份公钥与安全通道不一致".to_string());
     }
 
+    // A joining device that already has its own vault sends its records first;
+    // they are merged here, before the bundle is exported below, so the vault
+    // handed back already contains them.
+    if let Some(merge_items_json) = hello.merge_items_json.as_deref() {
+        let items: Vec<StoredItem> = serde_json::from_str(merge_items_json)
+            .map_err(|_| "新设备发送的合并数据格式无效".to_string())?;
+        let mut vault = shared
+            .vault
+            .lock()
+            .map_err(|_| "保险库状态锁不可用".to_string())?;
+        vault
+            .merge_external_items(items)
+            .map_err(|error| format!("合并新设备记录失败：{error}"))?;
+    }
+
     let now = now_ms();
     let record = PeerRecord {
         device_id: hello.device_id.clone(),
@@ -1383,6 +1490,7 @@ mod tests {
     use super::*;
 
     const PASSWORD: &str = "correct horse battery staple";
+    const GUEST_PASSWORD: &str = "guest master password";
 
     fn item(title: &str, body: &str) -> ItemInput {
         ItemInput {
@@ -1393,6 +1501,17 @@ mod tests {
             pinned: false,
             fields: Vec::new(),
         }
+    }
+
+    fn titles(vault: &Arc<Mutex<VaultService>>) -> Vec<String> {
+        vault
+            .lock()
+            .unwrap()
+            .list_items()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.title)
+            .collect()
     }
 
     fn make_device(root: PathBuf, name: &str) -> (Arc<Mutex<VaultService>>, SyncManager) {
@@ -1575,6 +1694,247 @@ mod tests {
             .map(|item| item.title)
             .collect::<Vec<_>>();
         assert!(host_titles.contains(&"轮换后记录".to_string()));
+
+        guest_sync.stop();
+        host_sync.stop();
+    }
+
+    #[test]
+    fn unlocked_device_merges_its_records_into_the_host_vault() {
+        let host_dir = tempdir().unwrap();
+        let guest_dir = tempdir().unwrap();
+
+        let (host_vault, mut host_sync) = make_device(host_dir.path().to_path_buf(), "Host");
+        let host_status = host_vault
+            .lock()
+            .unwrap()
+            .initialize(PASSWORD, "Host")
+            .unwrap();
+        host_vault
+            .lock()
+            .unwrap()
+            .create_item(item("主机记录", "host-only"))
+            .unwrap();
+        host_sync
+            .start_if_unlocked_with_discovery(&host_status, false)
+            .unwrap();
+        let host_offer = host_sync.create_pairing_offer().unwrap();
+        let host_peer_id = host_sync
+            .shared
+            .identity
+            .read()
+            .unwrap()
+            .device_id()
+            .to_string();
+        let host_vault_id = host_vault.lock().unwrap().status().vault_id;
+
+        // The guest already runs its own vault with its own records.
+        let (guest_vault, mut guest_sync) = make_device(guest_dir.path().to_path_buf(), "Guest");
+        guest_vault
+            .lock()
+            .unwrap()
+            .initialize(GUEST_PASSWORD, "Guest")
+            .unwrap();
+        let guest_device_id = guest_vault.lock().unwrap().device_id().to_string();
+        guest_vault
+            .lock()
+            .unwrap()
+            .create_item(item("本机记录", "guest-only"))
+            .unwrap();
+        // A pairing made by the vault that is about to be replaced.
+        guest_sync
+            .shared
+            .registry
+            .lock()
+            .unwrap()
+            .upsert(PeerRecord {
+                device_id: "dev-old-peer".to_string(),
+                device_name: "旧电脑".to_string(),
+                public_key: [7u8; 32],
+                paired_at: 1,
+                last_address: None,
+                last_sync_at: None,
+                revoked: false,
+            })
+            .unwrap();
+        set_runtime(&guest_sync.shared, "dev-old-peer", "offline", None, None);
+
+        // A locked vault cannot be merged, so joining is refused up front.
+        guest_vault.lock().unwrap().lock().unwrap();
+        let locked_error = guest_sync
+            .join_pairing_offer(&host_offer.address, &host_offer.code)
+            .unwrap_err();
+        assert!(
+            locked_error.contains("请先解锁本机保险库"),
+            "unexpected error: {locked_error}"
+        );
+        guest_vault.lock().unwrap().unlock(GUEST_PASSWORD).unwrap();
+
+        guest_sync
+            .join_pairing_offer(&host_offer.address, &host_offer.code)
+            .unwrap();
+
+        // The host merged the guest records before exporting its vault.
+        let host_titles = titles(&host_vault);
+        assert!(host_titles.contains(&"主机记录".to_string()));
+        assert!(host_titles.contains(&"本机记录".to_string()));
+
+        // The guest switched to the host vault and is locked again.
+        let joined = guest_vault.lock().unwrap().status();
+        assert!(joined.initialized);
+        assert!(!joined.unlocked);
+        assert_eq!(joined.vault_id, host_vault_id);
+        assert_eq!(guest_vault.lock().unwrap().device_id(), guest_device_id);
+        assert!(guest_vault.lock().unwrap().unlock(GUEST_PASSWORD).is_err());
+
+        // Pairings of the discarded vault are gone; only the host remains.
+        let peers = guest_sync.status().unwrap().peers;
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].device_id, host_peer_id);
+        assert!(!guest_sync
+            .shared
+            .runtime
+            .lock()
+            .unwrap()
+            .contains_key("dev-old-peer"));
+
+        let guest_status = guest_vault.lock().unwrap().unlock(PASSWORD).unwrap();
+        guest_sync
+            .start_if_unlocked_with_discovery(&guest_status, false)
+            .unwrap();
+        let guest_titles = titles(&guest_vault);
+        assert_eq!(guest_titles.len(), 2);
+        assert!(guest_titles.contains(&"主机记录".to_string()));
+        assert!(guest_titles.contains(&"本机记录".to_string()));
+
+        // Both sides keep syncing in both directions after the merge.
+        guest_vault
+            .lock()
+            .unwrap()
+            .create_item(item("加入后记录", "after-join"))
+            .unwrap();
+        guest_sync.sync_now().unwrap();
+        assert!(titles(&host_vault).contains(&"加入后记录".to_string()));
+
+        host_vault
+            .lock()
+            .unwrap()
+            .create_item(item("主机新记录", "host-after"))
+            .unwrap();
+        guest_sync.sync_now().unwrap();
+        let guest_titles = titles(&guest_vault);
+        assert!(guest_titles.contains(&"主机新记录".to_string()));
+        assert!(guest_titles.contains(&"主机记录".to_string()));
+        assert!(guest_titles.contains(&"本机记录".to_string()));
+
+        guest_sync.stop();
+        host_sync.stop();
+    }
+
+    #[test]
+    fn manual_address_update_reconnects_after_host_restart() {
+        let host_dir = tempdir().unwrap();
+        let guest_dir = tempdir().unwrap();
+
+        let (host_vault, mut host_sync) = make_device(host_dir.path().to_path_buf(), "Host");
+        let host_status = host_vault
+            .lock()
+            .unwrap()
+            .initialize(PASSWORD, "Host")
+            .unwrap();
+        host_sync
+            .start_if_unlocked_with_discovery(&host_status, false)
+            .unwrap();
+        let host_offer = host_sync.create_pairing_offer().unwrap();
+
+        let (guest_vault, mut guest_sync) = make_device(guest_dir.path().to_path_buf(), "Guest");
+        guest_sync
+            .join_pairing_offer(&host_offer.address, &host_offer.code)
+            .unwrap();
+        let guest_status = guest_vault.lock().unwrap().unlock(PASSWORD).unwrap();
+        guest_sync
+            .start_if_unlocked_with_discovery(&guest_status, false)
+            .unwrap();
+        guest_sync.sync_now().unwrap();
+
+        let host_peer_id = guest_sync
+            .status()
+            .unwrap()
+            .peers
+            .into_iter()
+            .next()
+            .expect("paired host is registered on the guest")
+            .device_id;
+
+        // The host restarts on a fresh listening port while mDNS discovery is
+        // off, so the address saved by the guest no longer reaches it.
+        host_sync.stop();
+        host_sync
+            .start_if_unlocked_with_discovery(&host_status, false)
+            .unwrap();
+        let new_address = host_sync
+            .status()
+            .unwrap()
+            .listen_address
+            .expect("restarted host listens on an address");
+        assert!(guest_sync.sync_now().is_err());
+
+        // Malformed input is rejected before anything is changed.
+        let invalid = guest_sync
+            .update_peer_address(&host_peer_id, "not-an-address")
+            .unwrap_err();
+        assert!(invalid.contains("IP:端口"));
+
+        // Re-entering the address shown by the host restores the connection and
+        // pulls the host's latest records.
+        host_vault
+            .lock()
+            .unwrap()
+            .create_item(item("重连后记录", "after-reconnect"))
+            .unwrap();
+        guest_sync
+            .update_peer_address(&host_peer_id, &new_address)
+            .unwrap();
+        let guest_titles = guest_vault
+            .lock()
+            .unwrap()
+            .list_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.title)
+            .collect::<Vec<_>>();
+        assert!(guest_titles.contains(&"重连后记录".to_string()));
+        let peer = guest_sync
+            .status()
+            .unwrap()
+            .peers
+            .into_iter()
+            .find(|peer| peer.device_id == host_peer_id)
+            .unwrap();
+        assert_eq!(peer.state, "online");
+        assert_eq!(peer.address.as_deref(), Some(new_address.as_str()));
+
+        // A failed attempt still remembers the address the user entered.
+        let unreachable = guest_sync
+            .update_peer_address(&host_peer_id, "127.0.0.1:1")
+            .unwrap_err();
+        assert!(unreachable.contains("地址已保存"));
+        let stored = guest_sync
+            .status()
+            .unwrap()
+            .peers
+            .into_iter()
+            .find(|peer| peer.device_id == host_peer_id)
+            .unwrap();
+        assert_eq!(stored.address.as_deref(), Some("127.0.0.1:1"));
+
+        // Revoked and unknown devices cannot be reconnected this way.
+        guest_sync.revoke_peer(&host_peer_id).unwrap();
+        let revoked = guest_sync
+            .update_peer_address(&host_peer_id, &new_address)
+            .unwrap_err();
+        assert!(revoked.contains("撤销"));
+        assert!(guest_sync.update_peer_address("missing-peer", &new_address).is_err());
 
         guest_sync.stop();
         host_sync.stop();

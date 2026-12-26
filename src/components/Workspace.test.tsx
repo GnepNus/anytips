@@ -13,13 +13,17 @@ const apiMocks = vi.hoisted(() => ({
   resolveConflict: vi.fn(),
   revealSecret: vi.fn(),
   searchItems: vi.fn(),
+  shortcutGet: vi.fn(),
+  shortcutSet: vi.fn(),
   syncNow: vi.fn(),
   syncPairOffer: vi.fn(),
+  syncJoinOffer: vi.fn(),
   syncRevokePeer: vi.fn(),
   syncStatus: vi.fn(),
   updateItem: vi.fn(),
   vaultChangePassword: vi.fn(),
   vaultReset: vi.fn(),
+  vaultStatus: vi.fn(),
 }));
 
 vi.mock("../api", () => apiMocks);
@@ -79,6 +83,12 @@ describe("Workspace category filters", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMocks.listItems.mockResolvedValue(items);
+    apiMocks.shortcutGet.mockResolvedValue({
+      quickSearch: "Ctrl+Alt+Space",
+      quickCapture: "Ctrl+Alt+N",
+      quickSearchActive: true,
+      quickCaptureActive: true,
+    });
   });
 
   it("filters the list when a category is clicked without a search query", async () => {
@@ -87,6 +97,7 @@ describe("Workspace category filters", () => {
         status={status}
         onStatusChange={vi.fn()}
         onLocked={vi.fn()}
+        onJoinedMerge={vi.fn()}
         notify={vi.fn()}
       />,
     );
@@ -115,5 +126,70 @@ describe("Workspace category filters", () => {
       expect(screen.queryByText("通用记录条目")).not.toBeInTheDocument();
       expect(screen.queryByText("主机信息条目")).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("Workspace sync page join and merge", () => {
+  const lockedAfterJoin: VaultStatus = {
+    ...status,
+    unlocked: false,
+    vaultId: "vault-remote",
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.listItems.mockResolvedValue(items);
+    apiMocks.shortcutGet.mockResolvedValue({
+      quickSearch: "Ctrl+Alt+Space",
+      quickCapture: "Ctrl+Alt+N",
+      quickSearchActive: true,
+      quickCaptureActive: true,
+    });
+    apiMocks.syncStatus.mockResolvedValue({
+      running: true,
+      discovering: false,
+      listenAddress: "192.168.1.20:48765",
+      vaultEpoch: 1,
+      peers: [],
+      lastError: null,
+    });
+    apiMocks.syncJoinOffer.mockResolvedValue({
+      sessionId: "session-1",
+      code: "ABCD2345",
+      address: "192.168.1.20:48765",
+      expiresAt: Date.now() + 300_000,
+      role: "join",
+    });
+    apiMocks.vaultStatus.mockResolvedValue(lockedAfterJoin);
+  });
+
+  it("reports the merge and refreshes the vault status after joining", async () => {
+    const onStatusChange = vi.fn();
+    const onJoinedMerge = vi.fn();
+    render(
+      <Workspace
+        status={status}
+        onStatusChange={onStatusChange}
+        onLocked={vi.fn()}
+        onJoinedMerge={onJoinedMerge}
+        notify={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /局域网同步/ }));
+    expect(await screen.findByText(/合并本机 3 条记录后加入对方保险库/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("主机地址"), {
+      target: { value: "192.168.1.20:48765" },
+    });
+    fireEvent.change(screen.getByLabelText("8 位配对码"), { target: { value: "ABCD2345" } });
+    fireEvent.click(screen.getByRole("button", { name: "加入并合并" }));
+
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认加入" }));
+
+    await waitFor(() => expect(onJoinedMerge).toHaveBeenCalledTimes(1));
+    expect(apiMocks.syncJoinOffer).toHaveBeenCalledWith("192.168.1.20:48765", "ABCD2345");
+    expect(onStatusChange).toHaveBeenCalledWith(lockedAfterJoin);
   });
 });

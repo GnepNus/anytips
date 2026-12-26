@@ -1,10 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
-  ArrowDown,
-  ArrowUp,
   Check,
-  Clipboard,
   Clock3,
   Copy,
   Eye,
@@ -16,7 +13,6 @@ import {
   Plus,
   Search,
   Server,
-  ShieldCheck,
   StickyNote,
   X,
 } from "lucide-react";
@@ -457,7 +453,6 @@ export function QuickPalette({
             <X size={16} />
           </button>
         )}
-        <span className="quick-search-hint">Esc 关闭</span>
       </div>
 
       {error && (
@@ -477,14 +472,9 @@ export function QuickPalette({
             <span>
               <Search size={24} />
             </span>
-            <strong>{query.trim() ? "没有找到匹配记录" : "还没有记录"}</strong>
-            <p>
-              {query.trim()
-                ? "试试更短的关键词，或直接按 Ctrl+N 记下新信息。"
-                : "按 Ctrl+N 快速记下一条，它会被加密保存并同步到其他设备。"}
-            </p>
+            <strong>{query.trim() ? "没有找到记录" : "还没有记录"}</strong>
             <button type="button" className="primary-button" onClick={() => setCreating(true)}>
-              <Plus size={15} /> 新建第一条记录
+              <Plus size={15} /> 记一条
             </button>
           </div>
         ) : (
@@ -510,38 +500,12 @@ export function QuickPalette({
                     {row.item.pinned && <MapPin size={12} />}
                   </strong>
                   <small>{row.item.preview}</small>
-                  <span className="quick-result-tags">
-                    {row.item.tags.slice(0, 3).map((tag) => (
-                      <em key={tag}>#{tag}</em>
-                    ))}
-                    {row.secretMatched && (
-                      <em className="secret-match">
-                        <KeyRound size={11} /> 凭据值匹配 · 打开查看
-                      </em>
-                    )}
-                    {row.matchedFields
-                      .filter((field) => field !== "凭据")
-                      .slice(0, 2)
-                      .map((field) => (
-                        <em key={field}>匹配：{field}</em>
-                      ))}
-                  </span>
                 </span>
                 <span className="quick-result-side">
-                  {row.item.secretCount > 0 && (
-                    <span className="secret-count" title="包含加密凭据">
-                      <KeyRound size={12} /> {row.item.secretCount}
-                    </span>
-                  )}
                   <small>
                     <Clock3 size={11} /> {relativeTime(row.item.updatedAt)}
                   </small>
                 </span>
-                {active && (
-                  <span className="quick-result-action">
-                    {row.secretMatched ? "打开" : "复制"} <kbd>Enter</kbd>
-                  </span>
-                )}
               </button>
             );
           })
@@ -550,27 +514,7 @@ export function QuickPalette({
 
       <footer className="quick-footer">
         <div className="quick-keys">
-          <span>
-            <kbd>
-              <ArrowUp size={11} />
-            </kbd>
-            <kbd>
-              <ArrowDown size={11} />
-            </kbd>
-            选择
-          </span>
-          <span>
-            <kbd>Enter</kbd> 复制或打开
-          </span>
-          <span>
-            <kbd>Ctrl</kbd>+<kbd>Enter</kbd> 查看详情
-          </span>
-          <span>
-            <kbd>Ctrl</kbd>+<kbd>N</kbd> 快速记录
-          </span>
-        </div>
-        <div className="quick-local-note">
-          <ShieldCheck size={13} /> 内存搜索 · 无明文索引
+          ↑↓ 选择 · Enter 复制 · Ctrl+Enter 详情 · Ctrl+N 新建
         </div>
       </footer>
       {notice && (
@@ -636,10 +580,7 @@ function QuickCapture({
   return (
     <form className="quick-capture-form" onSubmit={submit}>
       <header className="quick-capture-header">
-        <div>
-          <span className="eyebrow">QUICK CAPTURE</span>
-          <h1>快速记一条</h1>
-        </div>
+        <h1>记一条</h1>
         <button type="button" className="icon-button" aria-label="取消" onClick={onCancel}>
           <X size={18} />
         </button>
@@ -708,7 +649,7 @@ function QuickCapture({
         <input
           className="text-input"
           type="text"
-          placeholder="用逗号分隔，例如 内网，生产"
+          placeholder="用逗号分隔标签"
           value={tags}
           onChange={(event) => setTags(event.target.value)}
         />
@@ -718,24 +659,18 @@ function QuickCapture({
         <textarea
           className="text-input"
           rows={5}
-          placeholder="写下令你日后少走弯路的上下文…"
+          placeholder="补充上下文或注意事项…"
           value={body}
           onChange={(event) => setBody(event.target.value)}
         />
       </label>
       <div className="quick-capture-actions">
-        <span>
-          <ShieldCheck size={14} /> 保存后立即整库加密
-        </span>
-        <div>
-          <button type="button" className="secondary-button" onClick={onCancel}>
-            取消
-          </button>
-          <button type="submit" className="primary-button" disabled={saving}>
-            <Clipboard size={15} />
-            {saving ? "加密保存中…" : "保存记录"}
-          </button>
-        </div>
+        <button type="button" className="secondary-button" onClick={onCancel}>
+          取消
+        </button>
+        <button type="submit" className="primary-button" disabled={saving}>
+          {saving ? "保存中…" : "保存"}
+        </button>
       </div>
     </form>
   );

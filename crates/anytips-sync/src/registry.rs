@@ -128,6 +128,14 @@ impl PeerRegistry {
         Ok(removed)
     }
 
+    /// Keeps only the given peer and drops every other trust record. Used when
+    /// this device joins another vault: pairings made by the discarded vault no
+    /// longer apply and have to be paired again.
+    pub fn retain_only(&mut self, keep_device_id: &str) -> Result<()> {
+        self.peers.retain(|device_id, _| device_id == keep_device_id);
+        self.save()
+    }
+
     fn save(&self) -> Result<()> {
         let file = RegistryFile {
             version: REGISTRY_VERSION,
@@ -209,5 +217,28 @@ mod tests {
         let directory = tempdir().unwrap();
         let registry = PeerRegistry::load(directory.path()).unwrap();
         assert!(registry.list().is_empty());
+    }
+
+    #[test]
+    fn retain_only_drops_peers_from_a_previous_vault() {
+        let directory = tempdir().unwrap();
+        let mut registry = PeerRegistry::load(directory.path()).unwrap();
+        registry.upsert(peer("old")).unwrap();
+        registry.upsert(peer("kept")).unwrap();
+
+        registry.retain_only("kept").unwrap();
+        assert_eq!(
+            registry
+                .list()
+                .into_iter()
+                .map(|record| record.device_id)
+                .collect::<Vec<_>>(),
+            vec!["kept".to_owned()]
+        );
+
+        let reopened = PeerRegistry::load(directory.path()).unwrap();
+        assert_eq!(reopened.list().len(), 1);
+        assert!(reopened.get("kept").is_some());
+        assert!(reopened.get("old").is_none());
     }
 }

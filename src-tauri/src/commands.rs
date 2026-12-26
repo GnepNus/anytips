@@ -4,8 +4,9 @@ use anytips_core::{
     ConflictInfo, ItemDetail, ItemInput, ItemSummary, ItemType, SearchHit, VaultStatus,
 };
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
+use crate::shortcuts::{ShortcutBindings, ShortcutStatus};
 use crate::state::AppState;
 use crate::sync_manager::{PairingOffer, PeerView, SyncReport, SyncStatus};
 
@@ -295,11 +296,19 @@ pub fn sync_join_offer(
     code: String,
     state: State<'_, AppState>,
 ) -> Result<PairingOffer, String> {
-    let offer = state
-        .sync
+    let mut sync = state.sync.lock().map_err(map_error)?;
+    let offer = sync.join_pairing_offer(&address, &code)?;
+    // A freshly joined vault is installed locked, so the listener has nothing
+    // left to protect until the user unlocks it with the shared password.
+    let unlocked = state
+        .vault
         .lock()
         .map_err(map_error)?
-        .join_pairing_offer(&address, &code)?;
+        .status()
+        .unlocked;
+    if !unlocked {
+        sync.stop();
+    }
     Ok(offer)
 }
 
@@ -315,4 +324,32 @@ pub fn sync_revoke_peer(device_id: String, state: State<'_, AppState>) -> Result
         .lock()
         .map_err(map_error)?
         .revoke_peer(&device_id)
+}
+
+#[tauri::command]
+pub fn sync_update_peer_address(
+    device_id: String,
+    address: String,
+    state: State<'_, AppState>,
+) -> Result<SyncReport, String> {
+    state
+        .sync
+        .lock()
+        .map_err(map_error)?
+        .update_peer_address(&device_id, &address)
+}
+
+#[tauri::command]
+pub fn shortcut_get(bindings: State<'_, ShortcutBindings>) -> ShortcutStatus {
+    bindings.status()
+}
+
+#[tauri::command]
+pub fn shortcut_set(
+    app: AppHandle,
+    quick_search: String,
+    quick_capture: String,
+    bindings: State<'_, ShortcutBindings>,
+) -> Result<ShortcutStatus, String> {
+    bindings.apply(&app, &quick_search, &quick_capture)
 }

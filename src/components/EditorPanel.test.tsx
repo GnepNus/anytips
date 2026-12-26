@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ItemDetail, ItemInput } from "../contracts";
 
@@ -77,15 +77,26 @@ describe("EditorPanel secrets and templates", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
-    expect(onSave).not.toHaveBeenCalled();
-    expect(screen.getByRole("heading", { name: "确认保存修改？" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "确认保存" }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    // A normal save happens right away; only destructive actions ask first.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     const input = onSave.mock.calls[0]![0];
     const password = input.fields.find((field: { label: string }) => field.label === "密码");
     expect(password?.id).toBe("pass");
     expect(password?.value).toBeUndefined();
     expect(password?.secret).toBe(true);
+  });
+
+  it("still asks for confirmation before deleting a record", async () => {
+    const onDelete = vi.fn(async () => undefined);
+    renderEditor({ onDelete });
+    fireEvent.click(screen.getByRole("button", { name: "修改" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除记录" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(onDelete).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(onDelete).toHaveBeenCalledWith("host-1"));
   });
 
   it("keeps an existing record read-only until edit mode is requested", () => {
