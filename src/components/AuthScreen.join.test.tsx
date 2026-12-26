@@ -122,7 +122,7 @@ describe("join from a paired device", () => {
     render(<AuthScreen status={initial} onReady={vi.fn()} />);
 
     expect(screen.getByRole("heading", { name: "设置主密码" })).toBeInTheDocument();
-    expect(screen.getByText("至少 10 个字符，忘记后无法找回")).toBeInTheDocument();
+    expect(screen.getByText("至少 8 个字符，忘记后无法找回")).toBeInTheDocument();
     expect(screen.getByLabelText("主密码")).toBeInTheDocument();
     expect(screen.getByLabelText("确认主密码")).toBeInTheDocument();
     expect(screen.getByLabelText("设备名")).toBeInTheDocument();

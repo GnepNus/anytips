@@ -43,8 +43,8 @@ export function SettingsPanel({
       setError("请输入当前主密码");
       return;
     }
-    if (newPassword.length < 10) {
-      setError("新主密码至少需要 10 个字符");
+    if (newPassword.length < 8) {
+      setError("新主密码至少需要 8 个字符");
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -168,7 +168,7 @@ export function SettingsPanel({
                   className="text-input"
                   type={showPasswords ? "text" : "password"}
                   autoComplete="new-password"
-                  placeholder="至少 10 个字符"
+                  placeholder="至少 8 个字符"
                   value={newPassword}
                   onChange={(event) => setNewPassword(event.target.value)}
                 />

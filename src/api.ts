@@ -427,7 +427,7 @@ async function mockInvoke<T>(command: string, args: Record<string, unknown> = {}
       case "vault_init": {
         const password = String(args.masterPassword ?? "");
         const deviceName = String(args.deviceName ?? "").trim() || "我的电脑";
-        if (password.length < 10) throw new Error("主密码至少需要 10 个字符");
+        if (password.length < 8) throw new Error("主密码至少需要 8 个字符");
         if (mock.initialized) throw new Error("保险库已经初始化");
         mock.initialized = true;
         mock.unlocked = true;
@@ -454,7 +454,7 @@ async function mockInvoke<T>(command: string, args: Record<string, unknown> = {}
           throw new Error("当前主密码不正确");
         }
         const next = String(args.newPassword ?? "");
-        if (next.length < 10) throw new Error("新主密码至少需要 10 个字符");
+        if (next.length < 8) throw new Error("新主密码至少需要 8 个字符");
         mock.masterPassword = next;
         mock.epoch += 1;
         return mockStatus();

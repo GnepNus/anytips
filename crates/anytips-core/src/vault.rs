@@ -752,7 +752,7 @@ impl VaultService {
 }
 
 fn validate_password(password: &str) -> CoreResult<()> {
-    if password.chars().count() < 10 {
+    if password.chars().count() < 8 {
         return Err(CoreError::WeakPassword);
     }
     Ok(())
@@ -1042,6 +1042,22 @@ mod tests {
         let mut vault = VaultService::new(dir.path().to_path_buf()).unwrap();
         vault.initialize(PASSWORD, "测试主机 A").unwrap();
         (dir, vault)
+    }
+
+    #[test]
+    fn master_password_must_be_at_least_eight_characters() {
+        let dir = TempDir::new().unwrap();
+        let mut vault = VaultService::new(dir.path().to_path_buf()).unwrap();
+        assert!(matches!(
+            vault.initialize("1234567", "短密码设备"),
+            Err(CoreError::WeakPassword)
+        ));
+        assert!(!vault.status().initialized);
+
+        let status = vault.initialize("12345678", "八位密码设备").unwrap();
+        assert!(status.initialized && status.unlocked);
+        vault.lock().unwrap();
+        vault.unlock("12345678").unwrap();
     }
 
     #[test]

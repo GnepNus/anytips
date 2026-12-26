@@ -20,7 +20,7 @@ AnyTips 是一个本地优先的 Windows 桌面秘密笔记工具：把主机、
 
 ### 首次使用
 
-1. 启动 AnyTips，设置至少 10 个字符的主密码和设备名称。
+1. 启动 AnyTips，设置至少 8 个字符的主密码和设备名称。
 2. 在“记录”页选择模板，记录标题、正文、标签和字段。
 3. 默认用 `Ctrl+Alt+Space` 打开快速搜索，用 `Ctrl+Alt+N` 打开快速记录。可在“保险库与设置 → 全局快捷键”中点击按键后直接按下新的组合键（至少包含 Ctrl、Alt、Shift 或 Win 之一），立即生效并写入 `%LOCALAPPDATA%\AnyTips\settings.json`，托盘菜单文案同步更新。若某个组合已被其他程序占用，设置页会提示“未生效”并保留原有可用快捷键；点击“恢复默认”可回到默认组合。
 
@@ -116,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ". .\scripts\env.ps1; npx
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
 ```
 
-输出位于 `release/AnyTips-0.2.1-win64/` 与 `release/AnyTips-0.2.1-win64.zip`，包含 `anytips.exe`、`WebView2Loader.dll` 和本说明。目标电脑需已安装 WebView2 Runtime（Windows 11 通常自带）。
+输出位于 `release/AnyTips-0.2.2-win64/` 与 `release/AnyTips-0.2.2-win64.zip`，包含 `anytips.exe`、`WebView2Loader.dll` 和本说明。目标电脑需已安装 WebView2 Runtime（Windows 11 通常自带）。
 
 ## 测试范围
 

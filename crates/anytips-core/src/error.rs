@@ -8,7 +8,7 @@ pub enum CoreError {
     AlreadyInitialized,
     #[error("保险库已锁定")]
     Locked,
-    #[error("主密码至少需要 10 个字符")]
+    #[error("主密码至少需要 8 个字符")]
     WeakPassword,
     #[error("主密码不正确")]
     InvalidPassword,

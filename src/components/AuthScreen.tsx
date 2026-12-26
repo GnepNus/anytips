@@ -39,14 +39,14 @@ export function AuthScreen({
     joinedFromMerge ? "merge" : null,
   );
 
-  const strongEnough = password.length >= 10;
+  const strongEnough = password.length >= 8;
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setError(null);
     if (initializing) {
       if (!strongEnough) {
-        setError("主密码至少需要 10 个字符");
+        setError("主密码至少需要 8 个字符");
         return;
       }
       if (password !== confirmPassword) {
@@ -138,7 +138,7 @@ export function AuthScreen({
           <div className="auth-panel-heading">
             <h2>{initializing ? "设置主密码" : "解锁"}</h2>
             {initializing ? (
-              <p>至少 10 个字符，忘记后无法找回</p>
+              <p>至少 8 个字符，忘记后无法找回</p>
             ) : status.vaultId ? (
               <p>
                 {status.deviceName} · {status.itemCount} 条记录
@@ -168,7 +168,7 @@ export function AuthScreen({
               type={showPassword ? "text" : "password"}
               autoFocus
               autoComplete={initializing ? "new-password" : "current-password"}
-              placeholder={initializing ? "至少 10 个字符" : "输入主密码"}
+              placeholder={initializing ? "至少 8 个字符" : "输入主密码"}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
             />
